@@ -74,6 +74,10 @@ Download BlaziumLauncher from [blazium.games/app](https://blazium.games/app). Th
 
 The release job also publishes the installers to `https://cdn.blazium.online/launcher/<version>/` and the catalog to `https://cdn.blazium.online/launcher/launcher.json`. The launcher, its installer and chauffeur come from the games CDN, `cdn.blazium.online`. BlaziumHub, `blazium-cli` and `crash_reporter` come from the engine CDN, `cdn.blazium.app`. `blazium-cli update` reads the games CDN catalog first and falls back to the `launcher.json` on the GitHub release. The upload uses the `DO_ACCESS_KEY`, `DO_SECRET_KEY`, `DO_SPACE_NAME` and `DO_SPACE_REGION` secrets from the `production` environment, so it waits for an approval.
 
+### Mods
+
+Before a mod is installed, the launcher says that a mod can run code. The page of an installed game lists its mods, with a switch for each one. A mod that is off has no files in the `mods` folder of the game. The launcher does not install a mod over a file of another mod. The switch is only on this computer and works without a network.
+
 ### Platform links
 
 - Docs: [docs.blazium.games](https://docs.blazium.games) and the map [llms.txt](https://docs.blazium.games/llms.txt)
