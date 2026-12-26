@@ -45,3 +45,11 @@ if grep -q "foreign.gdextension" out.txt; then
   exit 1
 fi
 echo "ignored: extension list in the start folder"
+
+timeout 60 "$exe" --headless --help > out.txt 2>&1 || true
+if ! grep -q -e "--headless" out.txt || grep -E -e "--(script|main-pack|scene|remote-fs)" out.txt; then
+  cat out.txt
+  echo "::error::the help is missing or lists an option that the launcher refuses"
+  exit 1
+fi
+echo "not in the help: refused options"

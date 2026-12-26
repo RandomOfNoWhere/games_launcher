@@ -41,7 +41,7 @@ It also:
 - opens `blazium://install/<game>`, `blazium://game/<game>` and `blazium://buy/<game>` links from the store;
 - signs you in through your browser, with a link you can open on any device if the browser doesn't start;
 - can install and update the `blazium-cli` command line tool for you from the Profile page;
-- opens the Blazium crash reporter after a crash if you turned that on, so you can choose to send a report. It is off until you select it on the sign-in page or on your profile.
+- opens the Blazium crash reporter after a crash if you turned that on, so you can choose to send a report. It is off until you select it on the sign-in page or on your profile. It stays off for a student account while its class has no confirmation that the student is 18 or older.
 
 ## Install
 
@@ -73,6 +73,10 @@ Desktop player for [Blazium Games](https://blazium.games). It installs and plays
 Download BlaziumLauncher from [blazium.games/app](https://blazium.games/app). That page shows the version, filenames, sizes, and checksums from the launcher catalog. Windows 10 or 11, 64-bit: run the signed setup. The program is `BlaziumLauncher.exe` at `{autopf}\Blazium\Games`, with `crash_reporter.exe` beside it. `blazium-cli` and `chauffeur` live in `{autopf}\Blazium`, next to `Engine` (BlaziumHub). Crash reports go to `https://crash.blazium.app/v1/reports`. Linux is the Debian package `blazium-games_<version>_amd64.deb` (installs to `/opt/blazium/games` with `sudo apt install ./blazium-games_<version>_amd64.deb`). There is no arm64 or macOS build. An installed app updates itself from the catalog.
 
 The release job also publishes the installers to `https://cdn.blazium.online/launcher/<version>/` and the catalog to `https://cdn.blazium.online/launcher/launcher.json`. The launcher, its installer and chauffeur come from the games CDN, `cdn.blazium.online`. BlaziumHub, `blazium-cli` and `crash_reporter` come from the engine CDN, `cdn.blazium.app`. `blazium-cli update` reads the games CDN catalog first and falls back to the `launcher.json` on the GitHub release. The upload uses the `DO_ACCESS_KEY`, `DO_SECRET_KEY`, `DO_SPACE_NAME` and `DO_SPACE_REGION` secrets from the `production` environment, so it waits for an approval.
+
+### Mods
+
+Before a mod is installed, the launcher says that a mod can run code. The page of an installed game lists its mods, with a switch for each one. A mod that is off has no files in the `mods` folder of the game. The launcher does not install a mod over a file of another mod. The switch is only on this computer and works without a network.
 
 ### Platform links
 
