@@ -249,6 +249,16 @@ jobs:
         shell: pwsh
         run: ./ci/check_start_windows.ps1 "${{ matrix.out }}"
 
+      # Only the exported launcher has the crash capture, so the tests with the editor cannot see this.
+      - name: The exported launcher keeps a crash only after a yes (Windows)
+        if: steps.host.outputs.ready == 'true' && matrix.platform == 'windows'
+        shell: pwsh
+        run: ./ci/check_crash_windows.ps1 "${{ matrix.out }}"
+
+      - name: The exported launcher keeps a crash only after a yes (Linux)
+        if: steps.host.outputs.ready == 'true' && matrix.platform == 'linuxbsd'
+        run: bash ci/check_crash_linux.sh "${{ matrix.out }}"
+
       - uses: actions/upload-artifact@v4
         if: steps.host.outputs.ready == 'true'
         with:

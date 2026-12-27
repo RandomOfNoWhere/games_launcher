@@ -10,7 +10,6 @@ const TEXT := "If the launcher crashes, open a window where I decide whether to 
 const SHARED := "Off on a shared computer, because the next person would see the report."
 const RESTRICTED := "Off for this account, because your class has no confirmation that you are 18 or older. Ask your teacher."
 const FAILED := "Could not save. Check folder permissions and select the box again."
-const ENABLED := "application/crash_reporter/enabled"
 
 static var _path := ""
 
@@ -78,12 +77,8 @@ static func at_start() -> void:
 
 static func _apply() -> void:
 	var yes := allowed()
-	ProjectSettings.set_setting(ENABLED, yes)
-	# The engine asks for this answer too and writes no crash file without it.
-	if Engine.has_singleton("Analytics"):
-		var analytics := Engine.get_singleton("Analytics")
-		if analytics.has_method("set_category_consent"):
-			analytics.call("set_category_consent", "crashes", yes)
+	# Starts or stops the capture at once. The setting alone does nothing after the start of the engine.
+	CrashReporter.set_enabled(yes)
 	if not yes:
 		for report: Dictionary in CrashReporter.get_pending_reports():
 			CrashReporter.discard_report(str(report.get("id", "")))

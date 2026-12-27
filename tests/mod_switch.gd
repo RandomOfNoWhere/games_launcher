@@ -46,7 +46,31 @@ func _install(uid: String, folder: String, files: Dictionary) -> Dictionary:
 	}, {"code": 200, "body": body})
 
 
+## How far apart two colors are for the eye, from 1 to 21.
+func _contrast(a: Color, b: Color) -> float:
+	var light := a.srgb_to_linear().get_luminance() + 0.05
+	var dark := b.srgb_to_linear().get_luminance() + 0.05
+	return maxf(light, dark) / minf(light, dark)
+
+
+## A switch must be seen when it is off, and its state must not depend on the color alone.
+func _switch_is_visible() -> void:
+	var brand: GDScript = load("res://scripts/brand.gd")
+	var theme: Theme = brand.theme()
+	check(theme.get_color("button_checked_color", "CheckButton") == brand.WHITE and theme.get_color("button_unchecked_color", "CheckButton") == brand.WHITE, "nothing tints the switch")
+	for kind in ["", "_mirrored"]:
+		var on := theme.get_icon("checked" + kind, "CheckButton").get_image()
+		var off := theme.get_icon("unchecked" + kind, "CheckButton").get_image()
+		check(on.get_size() == Vector2i(44, 24) and off.get_size() == on.get_size(), "the switch has its size in both states")
+		for image: Image in [on, off]:
+			check(_contrast(image.get_pixel(22, 1), brand.FIELD) >= 3.0, "the frame of the switch is visible")
+		var left := off.get_pixel(12, 12).a > 0.9
+		check(left != (off.get_pixel(32, 12).a > 0.9) and left == (kind == ""), "an off switch has its knob on one side")
+		check(on.get_pixel(32 if left else 12, 12).is_equal_approx(brand.WHITE), "an on switch has its knob on the other side")
+
+
 func _run() -> void:
+	_switch_is_visible()
 	installs = root.get_node("Installs")
 	var game: String = installs.game_dir(GAME)
 	var exe := game.path_join("game").path_join("game.exe")

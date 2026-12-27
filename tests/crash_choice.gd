@@ -31,12 +31,19 @@ func check(cond: bool, message: String) -> void:
 		push_error(message)
 
 
+## Whether the engine itself writes a crash file now. The exported launcher has no Analytics module, so
+## the answer must not depend on one.
+func _captures() -> bool:
+	var config := CrashReporter.get_resolved_config()
+	return config["enabled"] and config["crashes_allowed"]
+
+
 func _run() -> void:
 	var folder := OS.get_user_data_dir()
 	var stamp := Time.get_ticks_usec()
 	LabPolicy.use_for_tests({}, folder.path_join("shared-test-%d" % stamp))
 	CrashChoice.use_for_tests(folder.path_join("crash-choice-test-%d" % stamp))
-	check(not ProjectSettings.get_setting(CrashChoice.ENABLED), "the project starts with crash reports off")
+	check(not _captures(), "the project starts with crash reports off")
 	CrashChoice.choose(false)
 	var main: Control = load("res://scripts/main.gd").new()
 	root.add_child(main)
@@ -50,13 +57,13 @@ func _run() -> void:
 		check(box.text == "If the launcher crashes, open a window where I decide whether to send a crash report", "%s: says what happens" % page)
 		box.button_pressed = true
 		check(CrashChoice.allowed(), "%s: a yes is saved" % page)
-		check(ProjectSettings.get_setting(CrashChoice.ENABLED), "%s: the engine gets the yes" % page)
+		check(_captures(), "%s: the engine gets the yes" % page)
 		main._show(page, {})
 		box = _find(main, "CrashReports")
 		check(box.button_pressed, "%s: the page shows the yes" % page)
 		box.button_pressed = false
 		check(not CrashChoice.allowed(), "%s: a no is saved" % page)
-		check(not ProjectSettings.get_setting(CrashChoice.ENABLED), "%s: the engine gets the no" % page)
+		check(not _captures(), "%s: the engine gets the no" % page)
 
 	# A crash file of the last run. Without a yes it is deleted, with a yes it waits for the crash window.
 	var crashes := CrashReporter.get_crash_directory()
@@ -98,7 +105,7 @@ func _run() -> void:
 	_write(dump)
 	host.restricted = true
 	session._on_login_state(4, "")
-	check(not CrashChoice.allowed() and not ProjectSettings.get_setting(CrashChoice.ENABLED), "a restricted account sends no crash reports")
+	check(not CrashChoice.allowed() and not _captures(), "a restricted account sends no crash reports")
 	check(not FileAccess.file_exists(dump), "the crash file that waits is deleted at once")
 	CrashChoice.choose(true)
 	check(not CrashChoice.allowed(), "a restricted account takes no yes")
