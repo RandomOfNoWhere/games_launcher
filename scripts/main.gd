@@ -10,6 +10,8 @@ const MOD_RISK := "A mod can run code. It can do everything that the game can do
 var _status: Label
 var _title: Label
 var _notice: PanelContainer
+var _step_notice: PanelContainer
+var _step_text: Label
 var _scroll: ScrollContainer
 var _pad: MarginContainer
 var _body: VBoxContainer
@@ -90,6 +92,7 @@ func _ready() -> void:
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notice.add_child(_status)
 	stack.add_child(_notice)
+	stack.add_child(_account_step_notice())
 	_body = VBoxContainer.new()
 	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_body.add_theme_constant_override("separation", 20)
@@ -103,6 +106,7 @@ func _ready() -> void:
 	Session.login_url_ready.connect(_on_login_url)
 	Session.login_state_changed.connect(_on_login_state)
 	Session.signed_out.connect(_on_signed_out)
+	Session.account_step_changed.connect(_on_account_step)
 	# Chat status (connected, reconnecting, login failed) belongs to the Chat window, not to the store pages.
 	Installs.progress.connect(_on_install_progress)
 	Session.authenticated.connect(func () -> void:
@@ -300,6 +304,42 @@ func _note(text: String) -> void:
 	_status.text = text
 	if _notice != null:
 		_notice.visible = text.strip_edges() != ""
+
+
+## Stays on every page until the step on the website is done. The launcher asks again by itself when
+## its window gets the focus back.
+func _account_step_notice() -> Control:
+	_step_notice = PanelContainer.new()
+	_step_notice.name = "AccountStep"
+	_step_notice.theme_type_variation = "Notice"
+	_step_notice.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	_step_notice.add_child(box)
+	_step_text = Brand.label(Session.account_step, "Body")
+	_step_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_step_text)
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_child(_press("Open blazium.games", "PrimaryButton", func() -> void:
+		if not External.open(Session.ACCOUNT_STEP_URL):
+			_note("Open %s in your browser." % Session.ACCOUNT_STEP_URL)
+	))
+	row.add_child(_press("Check again", "", func() -> void:
+		if not Session.check_account_step():
+			_note("This step is not finished yet.")
+	))
+	box.add_child(row)
+	_step_notice.visible = Session.account_step != ""
+	return _step_notice
+
+
+func _on_account_step(text: String) -> void:
+	_step_text.text = text
+	_step_notice.visible = text != ""
+	# These pages were drawn from refused calls. Other pages keep what the person typed.
+	if text == "" and _page in ["home", "library", "wallet"] and Session.is_authenticated():
+		_show(_page, {})
 
 
 func _paint_nav(button: Button, current: bool) -> void:
@@ -670,6 +710,8 @@ func _library() -> void:
 			Shell.show_page("library")
 		)
 	if not Session.ok(body) and body.has("error"):
+		if Session.account_step != "":
+			return
 		_note(_err(body))
 		_action("Retry", func () -> void:
 			Session.invalidate_library()

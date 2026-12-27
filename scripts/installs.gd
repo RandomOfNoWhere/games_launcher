@@ -1213,6 +1213,9 @@ func download_access_text(link: Dictionary) -> String:
 # The host can include temporary links or raw transport errors. Use the
 # response to choose guidance without putting those details on screen.
 func _request_advice(result: Dictionary, fallback: String) -> String:
+	var step := Session.account_step_text(result)
+	if step != "":
+		return step
 	var status := str(result.get("http_status", result.get("status", "")))
 	if status.is_valid_int() and status.to_int() >= 400 and status.to_int() <= 599:
 		return http_failure_text(status.to_int())

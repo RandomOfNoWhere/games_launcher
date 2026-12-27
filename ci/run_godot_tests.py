@@ -44,6 +44,7 @@ SCRIPTS = [
     "res://tests/mod_switch.gd",
     "res://tests/behavior.gd",
     "res://tests/login_page.gd",
+    "res://tests/account_step.gd",
     "res://tests/mod_launch_overwrite.gd",
     "res://tests/store_media.gd",
     "res://tests/player_mcp.gd",
