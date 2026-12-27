@@ -1087,7 +1087,7 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 
 func install_basename(filename: String) -> String:
 	var text := filename.replace("\\", "/").strip_edges()
-	if text.find(String.chr(0)) >= 0:
+	if text.to_utf8_buffer().has(0):
 		return ""
 	var base := text.get_file().strip_edges()
 	if base == "" or base == "." or base == ".." or base.contains("..") or base.contains(":") or base.contains("/") or base.contains("\\"):
