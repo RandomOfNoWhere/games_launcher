@@ -83,6 +83,7 @@ func library(mode: String) -> Dictionary:
 		for uid in ["sample-harbor", "sample-northline"]:
 			var row := _by_uid(uid)
 			rows.append({"game_uid": uid, "name": str(row.get("name", uid)), "username": str(row.get("username", ""))})
+		rows.append({"game_uid": "sample-mod", "name": "Night Boats (sample mod)", "username": "sample_studio"})
 	return {"library": rows}
 
 

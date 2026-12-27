@@ -185,6 +185,7 @@ func _run() -> void:
 	var mod_labels: Array = []
 	_collect_labels(main, mod_labels)
 	check(JSON.stringify(mod_labels).contains("mods/plugins"), "install_prompt displays mod install target")
+	check(JSON.stringify(mod_labels).contains("A mod can run code."), "install_prompt warns about the code of a mod")
 
 	# Library, Wallet, Profile, User pages render cleanly and User never prints jwt.
 	shell.show_page("library")

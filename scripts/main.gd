@@ -5,6 +5,7 @@ const Brand := preload("res://scripts/brand.gd")
 const StoreInfo := preload("res://scripts/store_info.gd")
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CrashChoice := preload("res://scripts/crash_choice.gd")
+const MOD_RISK := "A mod can run code. It can do everything that the game can do on this computer, such as reading and deleting files. Use only mods from people you trust."
 
 var _status: Label
 var _title: Label
@@ -1162,9 +1163,10 @@ func _install(uid: String, channel: String) -> void:
 		_install_failure(result, uid, channel)
 	else:
 		_note("%s is installed." % name)
-		_action("Play", func () -> void:
-			_launch(uid)
-		)
+		if not Installs.is_mod(uid):
+			_action("Play", func () -> void:
+				_launch(uid)
+			)
 		_action("Back to library", func () -> void:
 			Shell.show_page("library")
 		)
@@ -1216,16 +1218,18 @@ func _install_prompt(uid: String, channel: String) -> void:
 			_action("Update", func () -> void:
 				Shell.install_game(uid, str(offer.get("channel", chosen)))
 			)
-			_action("Play current version", func () -> void:
-				_launch(uid)
-			)
+			if not Installs.is_mod(uid):
+				_action("Play current version", func () -> void:
+					_launch(uid)
+				)
 			return
 		"installed":
 			_set_title(title)
 			_body.add_child(_line("%s is already installed." % title))
-			_action("Play", func () -> void:
-				_launch(uid)
-			)
+			if not Installs.is_mod(uid):
+				_action("Play", func () -> void:
+					_launch(uid)
+				)
 			_action("Reinstall", func () -> void:
 				Shell.install_game(uid, str(record.get("channel", chosen)))
 			)
@@ -1236,9 +1240,10 @@ func _install_prompt(uid: String, channel: String) -> void:
 			_action("Switch to %s" % chosen, func () -> void:
 				Shell.install_game(uid, channel)
 			)
-			_action("Play current version", func () -> void:
-				_launch(uid)
-			)
+			if not Installs.is_mod(uid):
+				_action("Play current version", func () -> void:
+					_launch(uid)
+				)
 			return
 	_set_title("Install %s (%s)?" % [title, chosen])
 	_body.add_child(_line("This downloads %s on the %s channel." % [title, chosen]))
@@ -1251,6 +1256,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 			_body.add_child(_line(str(mod["error"])))
 			return
 		_body.add_child(_line("It adds files to %s" % str(mod.get("target", ""))))
+		_body.add_child(_line(MOD_RISK))
 	_action("Install", func () -> void:
 		Shell.install_game(uid, channel)
 	)
@@ -1301,6 +1307,7 @@ func _play(uid: String) -> void:
 		box.add_child(_line("It is running now."))
 	card.add_child(box)
 	_body.add_child(card)
+	_mods(uid)
 	var offer := Installs.offer_for(uid)
 	if state == "stopped" and in_browser:
 		_action("Play in your browser", func () -> void:
@@ -1310,7 +1317,7 @@ func _play(uid: String) -> void:
 		_action("Install", func () -> void:
 			Shell.install_game(uid, "")
 		)
-	elif state == "installed":
+	elif state == "installed" and not Installs.is_mod(uid):
 		_action("Play", func () -> void:
 			_launch(uid)
 		)
@@ -1344,6 +1351,36 @@ func _play(uid: String) -> void:
 		_action("Uninstall", func () -> void:
 			_confirm_uninstall(uid, name)
 		)
+
+
+## The installed mods of a game, with a switch for each one.
+func _mods(uid: String) -> void:
+	var mods := Installs.mods_of(uid)
+	if mods.is_empty():
+		return
+	var card := Brand.panel()
+	card.name = "Mods"
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	box.add_child(_heading("Mods"))
+	box.add_child(_line(MOD_RISK))
+	for mod_uid in mods:
+		var row := CheckButton.new()
+		row.text = Session.display_name(Installs.mod_title(mod_uid), mod_uid)
+		row.clip_text = true
+		row.custom_minimum_size = Vector2(0, 40)
+		row.button_pressed = Installs.mod_on(mod_uid)
+		row.toggled.connect(func (on: bool) -> void:
+			var result := Installs.set_mod_on(uid, mod_uid, on)
+			row.set_pressed_no_signal(Installs.mod_on(mod_uid))
+			if bool(result.get("ok", false)):
+				_note("%s is %s. This counts from the next start of the game." % [row.text, "on" if on else "off"])
+			else:
+				_note(_err(result))
+		)
+		box.add_child(row)
+	card.add_child(box)
+	_body.add_child(card)
 
 
 func _review(uid: String) -> void:
@@ -1902,7 +1939,7 @@ func _owned_row(row: Dictionary) -> void:
 		actions.add_child(_press("Install", "PrimaryButton", func () -> void:
 			Shell.install_game(uid, "")
 		))
-	elif state == "installed":
+	elif state == "installed" and not Installs.is_mod(uid):
 		actions.add_child(_press("Play", "PrimaryButton", func () -> void:
 			_launch(uid)
 		))
@@ -1969,7 +2006,7 @@ func _confirm_uninstall(uid: String, name: String) -> void:
 		_note("Wait for the install to finish")
 		return
 	var running := Installs.is_running(uid)
-	Confirm.ask("uninstall", "Uninstall %s?" % name, Installs.uninstall_prompt(name, running), func () -> void:
+	Confirm.ask("uninstall", "Uninstall %s?" % name, Installs.uninstall_prompt(name, running, not Installs.mods_of(uid).is_empty()), func () -> void:
 		var result := Installs.uninstall(uid, true)
 		if not bool(result.get("ok", false)):
 			_note(_err(result))

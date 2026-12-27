@@ -221,6 +221,19 @@ func _seed_installs(installs: Node) -> void:
 	var session: Node = root.get_node("Session")
 	_write_install(installs, session.preview_id("harbor"), session.preview_title("harbor"), session.preview_installed_build())
 	_write_install(installs, session.preview_id("revoked"), session.preview_title("revoked"), session.preview_installed_build())
+	_write_mod(installs, "sample-lanterns", "Paper Lanterns")
+	_write_mod(installs, "sample-fog", "Morning Fog")
+	installs.set_mod_on(session.preview_id("harbor"), "sample-fog", false)
+
+
+## A mod of the first sample game.
+func _write_mod(installs: Node, uid: String, title: String) -> void:
+	_write_install(installs, uid, title, "")
+	var target: String = installs.mods_dir(root.get_node("Session").preview_id("harbor")).path_join(uid)
+	DirAccess.make_dir_recursive_absolute(target)
+	FileAccess.open(target.path_join("mod.pck"), FileAccess.WRITE).close()
+	installs._write_text(installs.game_dir(uid).path_join("installed.overlay"), target)
+	installs._write_manifest(uid, PackedStringArray(["mod.pck"]))
 
 
 func _write_install(installs: Node, uid: String, title: String, build_id: String) -> void:

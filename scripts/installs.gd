@@ -160,16 +160,22 @@ func uninstall(game_uid: String, close_running: bool = false) -> Dictionary:
 			OS.kill(pid)
 		_procs.erase(game_uid)
 	var overlay := _overlay_marker(game_uid)
-	if FileAccess.file_exists(overlay):
+	# The files of a mod that is off lie in its own folder. What is at the target now is not its own.
+	if FileAccess.file_exists(overlay) and mod_on(game_uid):
 		var target := FileAccess.get_file_as_string(overlay).strip_edges()
 		if _overlay_target_ok(target) and not _remove_manifest_files(game_uid, target):
 			_remove_dir(target)
+	# The mods of a game lie in its folder and go with it.
+	for mod_uid in mods_of(game_uid):
+		_remove_dir(game_dir(mod_uid))
 	_remove_dir(game_dir(game_uid))
 	changed.emit(game_uid)
 	return {"ok": true}
 
 
 func launch(game_uid: String) -> Dictionary:
+	if is_mod(game_uid):
+		return {"ok": false, "error": "This is a mod. Start its game instead."}
 	if not Session.may_play(game_uid):
 		return {"ok": false, "error": "You do not own this game"}
 	if not is_installed(game_uid):
@@ -491,11 +497,25 @@ func _store(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
 		if not _mod_target_ok(str(prepared.get("parent_uid", "")), target):
 			DirAccess.remove_absolute(dest)
 			return {"ok": false, "error": "The install path is not valid"}
-		if not _extract_zip(dest, target, MAX_UNCOMPRESSED, false):
+		var names: PackedStringArray = []
+		for entry in zip_declared_sizes(dest).get("entries", []):
+			names.append(str(entry.get("name", "")))
+		var other := _mod_with_files(str(prepared.get("parent_uid", "")), game_uid, target, names)
+		if other != "":
+			DirAccess.remove_absolute(dest)
+			return {"ok": false, "error": _same_files_text(other)}
+		# An update of a mod that is off keeps it off.
+		var place := target if mod_on(game_uid) else _off_dir(game_uid)
+		var before := _manifest(game_uid)
+		if not _extract_zip(dest, place, MAX_UNCOMPRESSED, false):
 			DirAccess.remove_absolute(dest)
 			return {"ok": false, "error": "Could not extract the mod"}
 		DirAccess.remove_absolute(dest)
 		_write_manifest(game_uid, _extracted)
+		# A file that the new version no longer has must not be loaded again.
+		for rel in before:
+			if not _has_name(_extracted, rel) and _inside(place, rel) != "":
+				DirAccess.remove_absolute(_inside(place, rel))
 		if not _write_text(_overlay_marker(game_uid), target) or not _write_text(_marker(game_uid), target):
 			return {"ok": false, "error": "Could not record the install"}
 		_write_record(game_uid, prepared, target)
@@ -794,6 +814,118 @@ func mods_dir(parent_uid: String) -> String:
 	return game_dir(parent_uid).path_join(MODS_DIR)
 
 
+## True for an installed mod. Its files belong to another game, so it cannot be started.
+func is_mod(game_uid: String) -> bool:
+	return FileAccess.file_exists(_overlay_marker(game_uid))
+
+
+## The installed mods of a game, also those that are off.
+func mods_of(parent_uid: String) -> PackedStringArray:
+	var found: PackedStringArray = []
+	var mods := _norm_path(mods_dir(parent_uid))
+	for game_uid in installed_game_uids():
+		if not is_mod(game_uid):
+			continue
+		var target := _mod_target(game_uid)
+		if target == mods or target.begins_with(mods + "/"):
+			found.append(game_uid)
+	return found
+
+
+func mod_on(mod_uid: String) -> bool:
+	return not DirAccess.dir_exists_absolute(_off_dir(mod_uid))
+
+
+## Turns a mod on or off. The files of a mod that is off are moved out of the game's
+## mods folder into the folder of the mod, so the game cannot load them.
+func set_mod_on(parent_uid: String, mod_uid: String, on: bool) -> Dictionary:
+	if not mods_of(parent_uid).has(mod_uid):
+		return {"ok": false, "error": "This mod is not installed"}
+	if mod_on(mod_uid) == on:
+		return {"ok": true}
+	if is_running(parent_uid):
+		return {"ok": false, "error": "Close the game first"}
+	if install_in_progress(mod_uid) or install_in_progress(parent_uid):
+		return {"ok": false, "error": "Wait for the install to finish"}
+	var target := _mod_target(mod_uid)
+	var files := _manifest(mod_uid)
+	if files.is_empty() or not _mod_target_ok(parent_uid, target):
+		return {"ok": false, "error": "Install this mod again. Its list of files is missing."}
+	var other := _mod_with_files(parent_uid, mod_uid, target, files) if on else ""
+	if other != "":
+		return {"ok": false, "error": _same_files_text(other)}
+	var from := _off_dir(mod_uid) if on else target
+	var to := target if on else _off_dir(mod_uid)
+	DirAccess.make_dir_recursive_absolute(to)
+	var moved: PackedStringArray = []
+	for rel in files:
+		var source := _inside(from, rel)
+		var place := _inside(to, rel)
+		if source == "" or not FileAccess.file_exists(source):
+			continue
+		DirAccess.make_dir_recursive_absolute(place.get_base_dir())
+		# Never replace a file that the player put there.
+		if FileAccess.file_exists(place) or DirAccess.rename_absolute(source, place) != OK:
+			for back in moved:
+				DirAccess.rename_absolute(_inside(to, back), _inside(from, back))
+			_remove_empty_dirs(to)
+			return {"ok": false, "error": "Could not move %s. Close programs that use it and try again." % rel.get_file()}
+		moved.append(rel)
+	if on:
+		_remove_dir(from)
+	else:
+		_remove_empty_dirs(from)
+	changed.emit(mod_uid)
+	return {"ok": true}
+
+
+func _off_dir(mod_uid: String) -> String:
+	return game_dir(mod_uid).path_join("off")
+
+
+func _mod_target(mod_uid: String) -> String:
+	return _norm_path(FileAccess.get_file_as_string(_overlay_marker(mod_uid)).strip_edges())
+
+
+## The full path of a file of a mod, or "" when it would leave the folder.
+func _inside(folder: String, rel: String) -> String:
+	var root := _norm_path(folder)
+	var path := _norm_path(root.path_join(rel))
+	return path if path.begins_with(root + "/") else ""
+
+
+## Windows does not tell Hat.pck and hat.pck apart, so names are compared without case.
+func _has_name(names: PackedStringArray, wanted: String) -> bool:
+	for name in names:
+		if _norm_path(name).to_lower() == _norm_path(wanted).to_lower():
+			return true
+	return false
+
+
+## The mod that is on and already has one of these files, or "".
+func _mod_with_files(parent_uid: String, mod_uid: String, target: String, files: PackedStringArray) -> String:
+	var wanted := {}
+	for rel in files:
+		if not rel.ends_with("/"):
+			wanted[_inside(target, rel).to_lower()] = true
+	for other in mods_of(parent_uid):
+		if other == mod_uid or not mod_on(other):
+			continue
+		for rel in _manifest(other):
+			if wanted.has(_inside(_mod_target(other), rel).to_lower()):
+				return other
+	return ""
+
+
+func _same_files_text(mod_uid: String) -> String:
+	return "The mod %s has files with the same names. Turn it off or uninstall it first." % mod_title(mod_uid)
+
+
+func mod_title(mod_uid: String) -> String:
+	var title := str(read_record(mod_uid).get("title", "")).strip_edges()
+	return title if title != "" else "without a name"
+
+
 ## Where a listing with a loader and install path would extract. Empty when the
 ## listing is not a mod; carries "error" when it is a mod that cannot install.
 func mod_plan(listing: Dictionary) -> Dictionary:
@@ -1059,8 +1191,10 @@ func launch_failure_text(exe: String) -> String:
 	return "Failed to start %s (the operating system did not start it)" % exe.get_file()
 
 
-func uninstall_prompt(name: String, running: bool) -> String:
+func uninstall_prompt(name: String, running: bool, with_mods: bool = false) -> String:
 	var text := "This removes %s from this computer." % name
+	if with_mods:
+		text += " Its mods are removed too."
 	if running:
 		text += " The game is running and will be closed."
 	return text
@@ -1445,6 +1579,24 @@ func _write_manifest(game_uid: String, files: PackedStringArray) -> void:
 		rows.append(str(rel))
 	out.store_string(JSON.stringify(rows))
 	out.close()
+
+
+func _manifest(game_uid: String) -> PackedStringArray:
+	var files: PackedStringArray = []
+	if FileAccess.file_exists(_manifest_path(game_uid)):
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(_manifest_path(game_uid)))
+		if parsed is Array:
+			for rel in parsed:
+				files.append(str(rel))
+	return files
+
+
+## Removes a folder and the folders in it when no file is left in them.
+func _remove_empty_dirs(path: String) -> void:
+	for name in DirAccess.get_directories_at(path):
+		_remove_empty_dirs(path.path_join(name))
+	if _dir_empty(path):
+		DirAccess.remove_absolute(path)
 
 
 func _remove_manifest_files(game_uid: String, target: String) -> bool:

@@ -244,6 +244,11 @@ jobs:
         shell: bash
         run: bash ci/check_content_lock.sh "${{ matrix.out }}"
 
+      - name: The exported launcher opens its window
+        if: steps.host.outputs.ready == 'true' && matrix.platform == 'windows'
+        shell: pwsh
+        run: ./ci/check_start_windows.ps1 "${{ matrix.out }}"
+
       - uses: actions/upload-artifact@v4
         if: steps.host.outputs.ready == 'true'
         with:
