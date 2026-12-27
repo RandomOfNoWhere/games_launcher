@@ -10,6 +10,10 @@ config/description="Blazium games launcher."
 config/version="0.1.0"
 ; Off until the person says yes, see scripts/crash_choice.gd.
 crash_reporter/enabled=false
+; The launcher asks itself. Its engine has no Analytics module that could keep a second answer.
+crash_reporter/require_user_consent=false
+; The window opens at the next start, once for each crash.
+crash_reporter/spawn_on_crash=false
 crash_reporter/app_id="6cc5f730-34ed-4ba2-aaec-77a1197fdb25"
 crash_reporter/app_name="BlaziumLauncher"
 crash_reporter/app_version="0.1.0"

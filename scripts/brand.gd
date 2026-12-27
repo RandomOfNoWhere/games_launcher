@@ -407,6 +407,11 @@ static func _fields(built: Theme) -> void:
 	built.set_color("font_focus_color", "CheckBox", TEXT)
 	built.set_font("font", "CheckBox", _regular)
 	built.set_font_size("font_size", "CheckBox", 15)
+	for on: bool in [true, false]:
+		var icon := "checked" if on else "unchecked"
+		built.set_icon(icon, "CheckButton", _switch(on))
+		built.set_icon(icon + "_mirrored", "CheckButton", _switch(on, true))
+		built.set_color("button_%s_color" % icon, "CheckButton", WHITE) # no tint over the picture
 	var option := _flat(BG, 8, LINE_STRONG, 12, 8)
 	built.set_stylebox("normal", "OptionButton", option)
 	built.set_stylebox("hover", "OptionButton", _flat(FIELD, 8, LINE_STRONG, 12, 8))
@@ -507,6 +512,16 @@ static func _font(path: String) -> FontFile:
 	font.hinting = TextServer.HINTING_LIGHT
 	font.data = FileAccess.get_file_as_bytes(path)
 	return font
+
+
+## The engine's own switch has no visible frame on a dark row when it is off.
+static func _switch(on: bool, mirrored := false) -> Texture2D:
+	var fill := "#" + ACCENT.to_html(false) if on else "none"
+	var frame := "#" + (ACCENT_HI if on else MUTED).to_html(false)
+	var knob := "#" + (WHITE if on else MUTED).to_html(false)
+	var image := Image.new()
+	image.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="44" height="24"><rect x="1" y="1" width="42" height="22" rx="11" fill="%s" stroke="%s" stroke-width="2"/><circle cx="%d" cy="12" r="7" fill="%s"/></svg>' % [fill, frame, 32 if on != mirrored else 12, knob])
+	return ImageTexture.create_from_image(image)
 
 
 static func _svg(path: String, height: int) -> Texture2D:
