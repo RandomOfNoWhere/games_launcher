@@ -317,22 +317,77 @@ func may_play(game_uid: String) -> bool:
 		return true
 	if _free_games.has(game_uid):
 		return true
-	if price_is_free(overview(game_uid)):
+	var body := overview(game_uid)
+	if price_is_free(body) and not needs_access(game_uid, body):
 		_free_games[game_uid] = true
 		return true
 	return false
 
 
-## Take one fresh snapshot before drawing a play or install action. A past
-## free result in the install cache is not a current offer.
-func play_options(game_uid: String) -> Dictionary:
-	if owns(game_uid):
-		return {"play": true, "buy": false}
+## "alpha" or "beta" while the game is in that stage, else "".
+func preview_stage(body: Dictionary) -> String:
+	var stage := overview_text(body, ["status"]).to_lower()
+	return stage if stage == "alpha" or stage == "beta" else ""
+
+
+## True for a free alpha or beta that this account may not download. A price of zero does not open it:
+## the service wants a seat. The game's own managers have none, and the file list says who they are.
+## Without a live library or a file list nothing is claimed, and the download gives the answer.
+func needs_access(game_uid: String, body: Dictionary) -> bool:
+	if not price_is_free(body) or preview_stage(body) == "" or owns(game_uid) or not library_is_live():
+		return false
+	var listing := files(game_uid)
+	return not bool(listing.get("manager", false)) if ok(listing) else int(str(listing.get("code", 0))) == 4270
+
+
+func no_access_text(body: Dictionary) -> String:
+	return "You do not have access to this %s. Open its store page to see how to join." % preview_stage(body)
+
+
+## Why this account may not install or start a game.
+func not_yours_text(game_uid: String) -> String:
 	var body := overview(game_uid)
+	return no_access_text(body) if needs_access(game_uid, body) else "You do not own this game"
+
+
+## The game's page on the website, or "" when its address is not known.
+func store_url(body: Dictionary) -> String:
+	var owner := overview_text(body, ["username"]).to_lower()
+	var page := overview_text(body, ["vanity_name"])
+	if page == "" or RegEx.create_from_string("^[a-z0-9_-]+$").search(owner) == null:
+		return ""
+	return "https://%s.blazium.games/%s" % [owner, page.uri_encode()]
+
+
+## "Alpha access" or "Beta access" for a library row that is a seat and not a purchase, else "".
+func seat_label(row: Dictionary) -> String:
+	var stage := str(row.get("status", "")).to_lower()
+	if str(row.get("source", "")) != "preview" or (stage != "alpha" and stage != "beta"):
+		return ""
+	return "%s access" % stage.capitalize()
+
+
+func library_row(game_uid: String) -> Dictionary:
+	for row in owned_games():
+		if str(row.get("game_uid", "")) == game_uid:
+			return row
+	return {}
+
+
+## Take one fresh snapshot before drawing a play or install action. A past
+## free result in the install cache is not a current offer. The library is asked
+## again too: a seat can be given or taken on the website while this runs.
+func play_options(game_uid: String) -> Dictionary:
+	invalidate_library()
+	if owns(game_uid):
+		return {"play": true, "buy": false, "join": false}
+	var body := overview(game_uid)
+	if needs_access(game_uid, body):
+		return {"play": false, "buy": false, "join": true, "overview": body}
 	var free := price_is_free(body)
 	if free:
 		_free_games[game_uid] = true
-	return {"play": free, "buy": not free and can_show_purchase(body), "overview": body}
+	return {"play": free, "buy": not free and can_show_purchase(body), "join": false, "overview": body}
 
 
 func invalidate_library() -> void:
@@ -531,11 +586,14 @@ func listing(game_uid: String) -> Dictionary:
 	var owner := overview_text(overview_body, ["username", "developer"])
 	if owner != "":
 		remember_owner(game_uid, owner)
+	var join := needs_access(game_uid, overview_body)
 	return {
 		"overview": overview_body,
 		"changelog": changelog(game_uid),
 		"owned": owned,
-		"free": price_is_free(overview_body),
+		"free": price_is_free(overview_body) and not join,
+		"join": join,
+		"seat": seat_label(library_row(game_uid)),
 		"may_write": owned or seconds > 0,
 	}
 
@@ -565,7 +623,7 @@ func overview(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.overview(game_uid)
 	var body := payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
-	if not price_is_free(body):
+	if not price_is_free(body) or preview_stage(body) != "":
 		_free_games.erase(game_uid)
 	return body
 
@@ -679,6 +737,12 @@ func payment_error(body: Dictionary) -> String:
 	if payments_disabled(body):
 		return "Payments are unavailable for this game."
 	return ""
+
+
+## The launcher cannot choose an edition: the service picks it, so the price says which one it is.
+func edition_text(quoted: Dictionary) -> String:
+	var name := str(quoted.get("sku_name", "")).strip_edges()
+	return "Edition: %s" % name if name != "" else ""
 
 
 func purchase_confirm_text(total_cents: int, detail: String) -> String:
