@@ -53,6 +53,7 @@ func _run() -> void:
 	await _reasons()
 	_fresh_library()
 	_checkout()
+	await _installed_without_library_entry()
 	_remove_install()
 	main.queue_free()
 	session._scripted = {}
@@ -295,3 +296,28 @@ func _checkout() -> void:
 	main._body.add_child(box)
 	main._editions({"username": "studio", "vanity_name": "harbor", "skus": [{"name": "Base game", "price_cents": 500}, {"name": "Alpha access", "price_cents": 900}]}, box)
 	check(_text(box).contains("Alpha access") and _text(box).contains("Choose an edition on the store page"), "other editions are bought on the store page")
+
+
+## A free game and a developer's own game have no library entry. Installed, both keep Play in the library.
+func _installed_without_library_entry() -> void:
+	_installed("s", "stable")
+	_service("", "released", _listing("stable", [_file("s", "stable")]))
+	shell.show_page("library")
+	await process_frame
+	check(_has_button("Play") and not _text().contains("No longer in your library"), "an installed free game can be played from the library")
+	_service("", "alpha", _listing("", [_file("s", "stable")], true), 1000)
+	check(session.may_play(GAME), "a developer may play their own paid game")
+	var options: Dictionary = session.play_options(GAME)
+	check(options.play and not options.buy, "and is not asked to buy it")
+	shell.show_page("library")
+	await process_frame
+	check(_has_button("Play") and not _text().contains("No longer in your library"), "their own game can be played from the library")
+	_service("", "released", _listing("stable", [_file("s", "stable")]), 1000)
+	check(not session.may_play(GAME) and session.play_options(GAME).buy, "anyone else still has to buy a paid game")
+	shell.show_page("library")
+	await process_frame
+	check(not _has_button("Play") and _text().contains("No longer in your library"), "a paid game that was lost offers no Play")
+	_service("", "alpha", _listing("alpha", []))
+	shell.show_page("library")
+	await process_frame
+	check(not _has_button("Play") and _text().contains("No longer in your library"), "a free alpha without access offers no Play")

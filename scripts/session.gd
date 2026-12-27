@@ -344,7 +344,14 @@ func may_play(game_uid: String) -> bool:
 	if price_is_free(body) and not needs_access(game_uid, body):
 		_free_games[game_uid] = true
 		return true
-	return false
+	return ok(body) and manages(game_uid)
+
+
+## True for the game's own developer and its admins. They download every build without a library entry,
+## and the file list says who they are.
+func manages(game_uid: String) -> bool:
+	var listing := files(game_uid)
+	return ok(listing) and bool(listing.get("manager", false))
 
 
 ## "alpha" or "beta" while the game is in that stage, else "".
@@ -410,7 +417,8 @@ func play_options(game_uid: String) -> Dictionary:
 	var free := price_is_free(body)
 	if free:
 		_free_games[game_uid] = true
-	return {"play": free, "buy": not free and can_show_purchase(body), "join": false, "overview": body}
+	var play := free or (ok(body) and manages(game_uid))
+	return {"play": play, "buy": not play and can_show_purchase(body), "join": false, "overview": body}
 
 
 func invalidate_library() -> void:
