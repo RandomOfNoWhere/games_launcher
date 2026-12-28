@@ -36,6 +36,7 @@ def test_stage_only_lays_out_the_same_programs_as_the_deb(tmp_path: Path) -> Non
         text=True,
     )
     assert done.returncode == 0, done.stderr
+    assert (staged / "usr/bin/.blazium-appimage").is_file()
     for name in ("BlaziumLauncher", "crash_reporter", "blazium-cli", "chauffeur"):
         program = staged / "usr" / "bin" / name
         assert program.is_file()
