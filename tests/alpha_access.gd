@@ -53,6 +53,7 @@ func _run() -> void:
 	await _reasons()
 	_fresh_library()
 	_checkout()
+	await _installed_without_library_entry()
 	_remove_install()
 	main.queue_free()
 	session._scripted = {}
@@ -295,3 +296,51 @@ func _checkout() -> void:
 	main._body.add_child(box)
 	main._editions({"username": "studio", "vanity_name": "harbor", "skus": [{"name": "Base game", "price_cents": 500}, {"name": "Alpha access", "price_cents": 900}]}, box)
 	check(_text(box).contains("Alpha access") and _text(box).contains("Choose an edition on the store page"), "other editions are bought on the store page")
+
+
+## A free game and a developer's own game have no library entry. Installed, both keep Play in the library.
+func _installed_without_library_entry() -> void:
+	_installed("s", "stable")
+	_service("", "released", _listing("stable", [_file("s", "stable")]))
+	shell.show_page("library")
+	await process_frame
+	check(_has_button("Play") and not _text().contains("No longer in your library"), "an installed free game can be played from the library")
+	_service("", "alpha", _listing("", [_file("s", "stable")], true), 1000)
+	check(session.may_play(GAME), "a developer may play their own paid game")
+	var options: Dictionary = session.play_options(GAME)
+	check(options.play and not options.buy, "and is not asked to buy it")
+	shell.show_page("library")
+	await process_frame
+	check(_has_button("Play") and not _text().contains("No longer in your library"), "their own game can be played from the library")
+	_service("", "released", _listing("stable", [_file("s", "stable")]), 1000)
+	check(not session.may_play(GAME) and session.play_options(GAME).buy, "anyone else still has to buy a paid game")
+	shell.show_page("library")
+	await process_frame
+	check(not _has_button("Play") and _text().contains("No longer in your library"), "a paid game that was lost offers no Play")
+	_two_installed()
+	await process_frame
+	_service("", "alpha", _listing("alpha", []))
+	shell.show_page("library")
+	await process_frame
+	check(not _has_button("Play") and _text().contains("No longer in your library"), "a free alpha without access offers no Play")
+
+
+## The folder of the lost game comes first on disk. The game that can be played must not end up under its heading.
+func _two_installed() -> void:
+	var lost := "11111111-2222-4333-8444-555555555555"
+	var dir: String = installs.game_dir(lost)
+	DirAccess.make_dir_recursive_absolute(dir)
+	installs._write_text(installs.record_path(lost), JSON.stringify({"file_uid": "l", "channel": "stable", "title": "Lost game"}))
+	installs._write_text(installs._marker(lost), dir.path_join("game.exe"))
+	_service("", "released", _listing("stable", [_file("s", "stable")]), 1000)
+	session.library()
+	session._free_games = {GAME: true}
+	session._scripted["get_game_overview"] = _ok({"asset": {"uid": lost, "name": "Lost game", "username": "studio", "vanity_name": "lost", "status": "released", "price_cents": 1000}})
+	main._show("library", {})
+	var shown := _text()
+	check(shown.find("Harbor") >= 0 and shown.find("Harbor") < shown.find("Installed, not owned"), "games that can be played come before the heading")
+	check(shown.find("Lost game") > shown.find("Installed, not owned"), "and the lost one comes after it")
+	session._scripted["get_library"] = {"success": false, "ok": false, "http_status": 503, "code": 5030, "error": "down"}
+	main._show("library", {})
+	check(_text().contains("appear when you are online again") and not _text().contains("Lost game"), "offline, the page says that installed games are missing")
+	installs.uninstall(lost, true)

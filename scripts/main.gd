@@ -726,15 +726,22 @@ func _library() -> void:
 			any = true
 			_owned_row(row)
 	if Session.library_is_live():
-		var revoked := false
+		var lost: Array[String] = []
 		for uid in Installs.installed_game_uids():
 			if bool(seen.get(uid, false)):
 				continue
-			if not revoked:
-				_body.add_child(_heading("Installed, not owned"))
-				revoked = true
-			_revoked_row(uid)
 			any = true
+			# A free game and a developer's own game have no library entry, and both can be played.
+			if Session.may_play(uid):
+				_owned_row({"game_uid": uid, "name": _installed_name(uid)})
+			else:
+				lost.append(uid)
+		if not lost.is_empty():
+			_body.add_child(_heading("Installed, not owned"))
+		for uid in lost:
+			_revoked_row(uid)
+	elif Array(Installs.installed_game_uids()).any(func (uid: String) -> bool: return not seen.has(uid)):
+		_body.add_child(Brand.label("Installed games that are not in this list appear when you are online again.", "Muted"))
 	if seen.is_empty() and not any:
 		_body.add_child(Brand.label("No games in your library.", "Muted"))
 
@@ -2150,14 +2157,17 @@ func _confirm_uninstall(uid: String, name: String) -> void:
 	)
 
 
-func _revoked_row(uid: String) -> void:
+func _installed_name(uid: String) -> String:
 	var title := str(Installs.read_record(uid).get("title", ""))
 	if title == "":
 		title = Session.game_title(uid)
 	var name := Session.display_name(title, uid)
-	if name == "This game":
-		# An old install with no saved title. Say what it is instead of "This game".
-		name = "Installed game"
+	# An old install with no saved title. Say what it is instead of "This game".
+	return "Installed game" if name == "This game" else name
+
+
+func _revoked_row(uid: String) -> void:
+	var name := _installed_name(uid)
 	var card := Brand.panel()
 	var row_box := HBoxContainer.new()
 	row_box.add_theme_constant_override("separation", 14)
