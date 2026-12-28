@@ -44,6 +44,8 @@ var _titles: Dictionary = {}
 var _library: Dictionary = {}
 var _library_fresh: bool = false
 var _free_games: Dictionary = {}
+## Whether this account manages a game. Kept until the library is asked again.
+var _managed: Dictionary = {}
 var _library_live: bool = false
 var _library_saved_at: int = 0
 var _host_log: Array = []
@@ -350,8 +352,13 @@ func may_play(game_uid: String) -> bool:
 ## True for the game's own developer and its admins. They download every build without a library entry,
 ## and the file list says who they are.
 func manages(game_uid: String) -> bool:
+	if _managed.has(game_uid):
+		return _managed[game_uid]
 	var listing := files(game_uid)
-	return ok(listing) and bool(listing.get("manager", false))
+	if not ok(listing):
+		return false
+	_managed[game_uid] = bool(listing.get("manager", false))
+	return _managed[game_uid]
 
 
 ## "alpha" or "beta" while the game is in that stage, else "".
@@ -365,6 +372,8 @@ func preview_stage(body: Dictionary) -> String:
 ## Without a live library or a file list nothing is claimed, and the download gives the answer.
 func needs_access(game_uid: String, body: Dictionary) -> bool:
 	if not price_is_free(body) or preview_stage(body) == "" or owns(game_uid) or not library_is_live():
+		return false
+	if bool(_managed.get(game_uid, false)):
 		return false
 	var listing := files(game_uid)
 	return not bool(listing.get("manager", false)) if ok(listing) else int(str(listing.get("code", 0))) == 4270
@@ -423,6 +432,7 @@ func play_options(game_uid: String) -> Dictionary:
 
 func invalidate_library() -> void:
 	_library_fresh = false
+	_managed.clear()
 
 
 func library_is_live() -> bool:
