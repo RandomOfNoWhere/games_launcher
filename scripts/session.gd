@@ -11,6 +11,9 @@ signal account_step_changed(text: String)
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CrashChoice := preload("res://scripts/crash_choice.gd")
 
+## The host refuses a sixth account; the switcher says so before the person signs in.
+const MAX_ACCOUNTS := 5
+
 const LIBRARY_TTL_SEC := 30 * 24 * 60 * 60
 const TOP_UP_MIN_CENTS := 500
 const TOP_UP_CAP_CENTS := 50000
@@ -38,6 +41,11 @@ var login_state: int = 0
 var browser_opened: bool = false
 var login_error: String = ""
 var profile: Dictionary = {}
+## True while signed_out only means that another kept account takes over. Saved chats stay on disk then.
+var switching: bool = false
+## A sign-in that adds an account or renews a kept one, and the name of the kept one.
+var _adding: bool = false
+var _adding_name: String = ""
 var pending_uri: String = ""
 var _owners: Dictionary = {}
 var _titles: Dictionary = {}
@@ -78,10 +86,12 @@ func _ready() -> void:
 	var host := _host()
 	if host == null:
 		return
+	keep_accounts(not shared)
 	# On a shared computer a kept session is ended before the sign-in signals are connected, so the
 	# previous person's account never reaches the pages, chat or tools.
 	if shared:
 		resume_kept_session(host, true)
+		forget_accounts()
 	if host.has_signal("login_url_ready"):
 		host.login_url_ready.connect(_on_login_url)
 	if host.has_signal("login_state_changed"):
@@ -202,6 +212,9 @@ func cancel_login() -> void:
 	login_verification_url = ""
 	login_expires_in = 0
 	login_notice = ""
+	login_error = ""
+	_adding = false
+	_adding_name = ""
 	browser_opened = false
 	login_state = 0
 	login_state_changed.emit(0, "")
@@ -235,6 +248,13 @@ func _on_login_state(state: int, error: String) -> void:
 	if state == 3:
 		_read_login_info()
 	if state == 4:
+		var added := _adding
+		var before := text_of(profile.get("uid", ""))
+		var now := text_of(payload(call_host("get_profile")).get("uid", ""))
+		if before != "" and now != "" and before != now:
+			_leave_account()
+		_adding = false
+		_adding_name = ""
 		login_error = ""
 		login_url = ""
 		login_code = ""
@@ -246,9 +266,9 @@ func _on_login_state(state: int, error: String) -> void:
 		_friends_loaded = false
 		_set_account_step("")
 		login_state_changed.emit(state, error)
-		CrashChoice.follow_account(payload(call_host("get_user_settings")))
-		profile = payload(call_host("get_profile"))
-		authenticated.emit()
+		_enter_account()
+		if added and before != "" and before == now:
+			Shell.show_flash("You are already signed in to this account. To add another one, choose \"Use another account\" in your browser.")
 		if not pending_uri.is_empty():
 			var held := pending_uri
 			pending_uri = ""
@@ -256,6 +276,112 @@ func _on_login_state(state: int, error: String) -> void:
 		return
 	login_error = login_failure_text(state, error)
 	login_state_changed.emit(state, login_error)
+
+
+func _enter_account() -> void:
+	CrashChoice.follow_account(payload(call_host("get_user_settings")))
+	profile = payload(call_host("get_profile"))
+	authenticated.emit()
+
+
+## Drops everything that belongs to the account before another kept one takes over.
+func _leave_account() -> void:
+	_reset_account()
+	forget_account_memory(true)
+	switching = true
+	signed_out.emit()
+	switching = false
+
+
+## False on a shared computer, which keeps nobody, and on an older host.
+func accounts_supported() -> bool:
+	if LabPolicy.shared_computer():
+		return false
+	if ui_preview:
+		return true
+	var host := _host()
+	return host != null and host.has_method("switch_account")
+
+
+## The accounts kept on this computer, the active one first. Names only, never a token.
+func accounts() -> Array:
+	if not accounts_supported():
+		return []
+	if ui_preview:
+		return _preview.accounts() if _preview != null else []
+	return _host().get_accounts()
+
+
+func keep_accounts(keep: bool) -> void:
+	var host := _host()
+	if host != null and host.has_method("set_keep_accounts"):
+		host.set_keep_accounts(keep)
+
+
+## Shared computer: signs out every kept account.
+func forget_accounts() -> void:
+	keep_accounts(false)
+	var host := _host()
+	if host != null and host.has_method("logout_all"):
+		host.logout_all()
+
+
+## A running game belongs to the account that started it, and so does an installation.
+func account_change_block() -> String:
+	if Installs.any_running():
+		return "Close your running game first. It uses the current account."
+	if Installs.install_in_progress():
+		return "Wait until the installation is finished."
+	return ""
+
+
+## Starts a sign-in next to the current account. Returns why it cannot start, or "".
+func add_account(name: String = "") -> String:
+	var problem := account_change_block()
+	if problem != "":
+		return problem
+	_adding = true
+	_adding_name = name
+	start_login()
+	return ""
+
+
+## Makes a kept account the active one. Returns why it did not work, or "". An account whose session
+## ended opens the sign-in page instead.
+func switch_account(uid: String) -> String:
+	if not accounts_supported():
+		return "This version of the launcher cannot do that yet. Update the launcher and try again."
+	var problem := account_change_block()
+	if problem != "":
+		return problem
+	if ui_preview:
+		return ""
+	var name := ""
+	for entry in accounts():
+		if str(entry.get("uid", "")) == uid:
+			name = text_of(entry.get("username", ""))
+	var result: Dictionary = _host().switch_account(uid)
+	if str(result.get("code", "")) == "needs_sign_in":
+		problem = add_account(name)
+		if problem == "":
+			Shell.show_login()
+		return problem
+	if not bool(result.get("ok", false)):
+		return error_text(result)
+	_leave_account()
+	login_state = 4
+	_enter_account()
+	return ""
+
+
+func remove_account(uid: String) -> String:
+	if ui_preview or not accounts_supported():
+		return ""
+	if uid == text_of(profile.get("uid", "")) and is_authenticated():
+		sign_out()
+		return ""
+	var result: Dictionary = _host().remove_account(uid)
+	return "" if bool(result.get("ok", false)) else error_text(result)
 
 
 func call_host(method: String, args: Array = []) -> Dictionary:
@@ -276,7 +402,7 @@ func call_host(method: String, args: Array = []) -> Dictionary:
 		var step := account_step_text(result)
 		if step != "":
 			_set_account_step(step)
-		elif account_step != "" and method == "get_library" and ok(result):
+		elif account_step != "" and method in ["get_library", "get_library_with_managed"] and ok(result):
 			# Deferred, because the library page is being drawn right now.
 			_set_account_step.call_deferred("")
 		return result
@@ -288,7 +414,10 @@ func library() -> Dictionary:
 		return _apply_preview_library()
 	if _library_fresh:
 		return _library
-	var live := payload(call_host("get_library"))
+	# Only a host that can page the complete library may opt in to temporary team access.
+	var host := _host()
+	var extended := host != null and host.has_method("get_library_with_managed") and not _scripted.has("get_library")
+	var live := payload(call_host("get_library_with_managed" if extended else "get_library"))
 	if _library_body_ok(live):
 		_remember_library(live, true)
 		return _library
@@ -337,8 +466,20 @@ func _find_price(node: Variant) -> Variant:
 
 ## A free game needs no library entry to install or play; the service lets any signed-in player
 ## download it. Owned games, and games that are free, may be played.
-func may_play(game_uid: String) -> bool:
-	if owns(game_uid):
+func may_play(game_uid: String, starting := false) -> bool:
+	# Membership may have changed since opening Library. Confirm it at the point of use.
+	if starting and _library_fresh and (team_access(game_uid) or _managed.get(game_uid, false)):
+		invalidate_library()
+		_free_games.erase(game_uid)
+		library()
+		if not library_is_live():
+			return owns(game_uid) and safety_lock(game_uid).is_empty()
+	elif starting and _library_fresh and owns(game_uid):
+		# Our staff may have turned the game off since the library was read.
+		_library_fresh = false
+	if not safety_lock(game_uid).is_empty():
+		return false
+	if owns(game_uid) or team_access(game_uid):
 		return true
 	if _free_games.has(game_uid):
 		return true
@@ -347,6 +488,41 @@ func may_play(game_uid: String) -> bool:
 		_free_games[game_uid] = true
 		return true
 	return ok(body) and manages(game_uid)
+
+
+## Why our staff turned this game off, or {}. Such a game stays in the library and must not start.
+func safety_lock(game_uid: String) -> Dictionary:
+	return row_lock(library_row(game_uid), "disabled")
+
+
+## A game that is no longer sold, or {}. It still plays. It installs only while can_download is true.
+func sale_notice(game_uid: String) -> Dictionary:
+	return row_lock(library_row(game_uid), "notice")
+
+
+func row_lock(row: Dictionary, key: String) -> Dictionary:
+	var lock: Variant = row.get(key)
+	return lock if lock is Dictionary else {}
+
+
+## False when our staff turned the game off, or when it is no longer sold and its notice allows no browser play.
+func browser_open(game_uid: String) -> bool:
+	var notice := sale_notice(game_uid)
+	return safety_lock(game_uid).is_empty() and (notice.is_empty() or is_same(notice.get("can_play_in_browser"), true))
+
+
+## Why nothing of this game can be downloaded now, or "".
+func no_install_text(game_uid: String) -> String:
+	var lock := safety_lock(game_uid)
+	if lock.is_empty():
+		lock = sale_notice(game_uid)
+		if lock.is_empty() or is_same(lock.get("can_download"), true):
+			return ""
+	return lock_text(lock)
+
+
+func lock_text(lock: Dictionary) -> String:
+	return str(lock.get("reason", "This game is locked."))
 
 
 ## True for the game's own developer and its admins. They download every build without a library entry,
@@ -371,7 +547,7 @@ func preview_stage(body: Dictionary) -> String:
 ## the service wants a seat. The game's own managers have none, and the file list says who they are.
 ## Without a live library or a file list nothing is claimed, and the download gives the answer.
 func needs_access(game_uid: String, body: Dictionary) -> bool:
-	if not price_is_free(body) or preview_stage(body) == "" or owns(game_uid) or not library_is_live():
+	if not price_is_free(body) or preview_stage(body) == "" or owns(game_uid) or team_access(game_uid) or not library_is_live():
 		return false
 	if bool(_managed.get(game_uid, false)):
 		return false
@@ -385,6 +561,9 @@ func no_access_text(body: Dictionary) -> String:
 
 ## Why this account may not install or start a game.
 func not_yours_text(game_uid: String) -> String:
+	var lock := safety_lock(game_uid)
+	if not lock.is_empty():
+		return lock_text(lock)
 	var body := overview(game_uid)
 	return no_access_text(body) if needs_access(game_uid, body) else "You do not own this game"
 
@@ -406,9 +585,47 @@ func seat_label(row: Dictionary) -> String:
 	return "%s access" % stage.capitalize()
 
 
+## A managed build can be tested while online. It is never proof of a purchase.
+func team_access(game_uid: String) -> bool:
+	return library_is_live() and is_team_row(library_row(game_uid))
+
+
+func is_team_row(row: Dictionary) -> bool:
+	if not library_is_live() or not is_same(row.get("source"), "developer") or row.get("content_disabled", false):
+		return false
+	if is_same(row.get("can_manage"), true):
+		return true
+	return (is_same(row.get("project_role"), "developer") and is_same(row.get("can_manage"), false)
+			and is_same(row.get("owned"), false) and is_same(row.get("license_uid"), ""))
+
+
+## A free game or a purchase does not authorize an installed development build.
+## All launch paths refresh team access in may_play before checking the local record.
+func may_start_build(game_uid: String, channel: String) -> bool:
+	var testing: bool = team_access(game_uid) and library_row(game_uid).get("can_manage") == false
+	if channel != "dev":
+		if not testing:
+			return true
+		if channel != "stable":
+			return false
+		# A Developer may already have a free stable install. Check its public
+		# listing independently. needs_access() exempts team members from preview gates.
+		var body := overview(game_uid)
+		var asset: Variant = body.get("asset")
+		return (asset is Dictionary and is_same(asset.get("uid"), game_uid)
+				and is_same(asset.get("visibility"), "public") and price_is_free(body)
+				and _zero_price(asset.get("price_cents"))
+				and asset.get("status") in ["release", "development", "prototype", "archived", "onhold", "cancelled"])
+	var listing := files(game_uid)
+	if not ok(listing) or not is_same(listing.get("game_uid"), game_uid):
+		return false
+	return is_same(listing.get("manager"), true) or (testing and is_same(listing.get("manager"), false)
+			and is_same(listing.get("channel"), "dev"))
+
+
 func library_row(game_uid: String) -> Dictionary:
-	for row in owned_games():
-		if str(row.get("game_uid", "")) == game_uid:
+	for row in _rows(library(), ["library", "games"]):
+		if row is Dictionary and str(row.get("game_uid", "")) == game_uid:
 			return row
 	return {}
 
@@ -418,7 +635,9 @@ func library_row(game_uid: String) -> Dictionary:
 ## again too: a seat can be given or taken on the website while this runs.
 func play_options(game_uid: String) -> Dictionary:
 	invalidate_library()
-	if owns(game_uid):
+	if not safety_lock(game_uid).is_empty():
+		return {"play": false, "buy": false, "join": false, "overview": {}}
+	if owns(game_uid) or team_access(game_uid):
 		return {"play": true, "buy": false, "join": false}
 	var body := overview(game_uid)
 	if needs_access(game_uid, body):
@@ -476,6 +695,36 @@ func files(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.files(game_uid)
 	return payload(call_host("list_game_files", [game_uid]))
+
+
+## Following a channel changes the account preference. Only an explicit action
+## from a live team view may do that. Older hosts can still install listed files.
+const FOLLOW_CHANNELS := ["stable", "alpha", "beta"]
+
+
+func can_follow_channel() -> bool:
+	var host := _host()
+	return not ui_preview and host != null and host.has_method("set_game_channel")
+
+
+func follow_team_channel(uid: String, channel: String) -> String:
+	if not can_follow_channel() or channel not in FOLLOW_CHANNELS or not is_authenticated():
+		return "This channel is not available."
+	invalidate_library()
+	if library_row(uid).get("can_manage") != true or not library_is_live():
+		return "Team access is no longer available."
+	var current := files(uid)
+	if not ok(current) or current.get("manager") != true or str(current.get("game_uid", uid)) != uid:
+		return "Could not verify team access. Check the game and try again."
+	if current.get("channel") == channel:
+		return ""
+	var result := call_host("set_game_channel", [uid, channel])
+	if not ok(result):
+		return error_text(result)
+	var data := payload(result)
+	if data.get("channel") != channel or data.get("game_uid") != uid:
+		return "Could not confirm the channel. Check the game and try again."
+	return ""
 
 
 func download(file_uid: String) -> Dictionary:
@@ -589,7 +838,28 @@ func shelf(kind: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.shelf(kind)
 	var os_name := "windows" if OS.get_name() == "Windows" else "linux"
-	return payload(call_host("get_shelf", [kind, os_name, 24]))
+	var native := payload(call_host("get_shelf", [kind, os_name, 24]))
+	if kind != "new":
+		return native
+	return join_releases(native, payload(call_host("get_shelf", [kind, "web", 24])))
+
+
+## New releases for this system, then the ones that play in the browser. Asking for one system alone
+## leaves browser games out, and the list was empty when every new game was one.
+static func join_releases(native: Dictionary, web: Dictionary) -> Dictionary:
+	var games: Array = []
+	var seen := {}
+	for source in [native, web]:
+		var rows = source.get("games", [])
+		if not rows is Array:
+			continue
+		for row in rows:
+			if row is Dictionary and not seen.has(str(row.get("uid", ""))):
+				seen[str(row.get("uid", ""))] = true
+				games.append(row)
+	var joined := native.duplicate()
+	joined["games"] = games
+	return joined
 
 
 func search_games(query: String) -> Dictionary:
@@ -647,6 +917,7 @@ func listing(game_uid: String) -> Dictionary:
 		"overview": overview_body,
 		"changelog": changelog(game_uid),
 		"owned": owned,
+		"team_access": team_access(game_uid),
 		"free": price_is_free(overview_body) and not join,
 		"join": join,
 		"seat": seat_label(library_row(game_uid)),
@@ -718,10 +989,11 @@ func is_friend(username: String) -> bool:
 	return bool(_friend_names.get(name, false))
 
 
+## The invitation pickers should not offer private projects available only for testing.
 func owned_games() -> Array:
 	var out: Array = []
 	for row in _rows(library(), ["library", "games"]):
-		if row is Dictionary and str(row.get("game_uid", "")) != "":
+		if row is Dictionary and row.get("source") != "developer" and str(row.get("game_uid", "")) != "":
 			out.append(row)
 	return out
 
@@ -835,7 +1107,7 @@ func _index_owners(body: Dictionary) -> void:
 
 func _uid_in_library(body: Dictionary, game_uid: String) -> bool:
 	for row in _rows(body, ["library", "games"]):
-		if row is Dictionary and str(row.get("game_uid", "")) == game_uid:
+		if row is Dictionary and str(row.get("game_uid", "")) == game_uid and row.get("source") != "developer":
 			return true
 	return false
 
@@ -847,11 +1119,29 @@ func _seconds_in_library(body: Dictionary, game_uid: String) -> int:
 	return 0
 
 
+## Do not persist team-only projects, even their names. A purchase made by a developer
+## survives offline, but its live management flag does not.
+func _offline_library(body: Dictionary) -> Dictionary:
+	var copy := body.duplicate(true)
+	for key in ["library", "games"]:
+		if not copy.get(key) is Array:
+			continue
+		var kept := []
+		for row in copy[key]:
+			if row is Dictionary and row.get("source") != "developer":
+				for field in row.keys():
+					if field in ["can_manage", "project_role", "team_access", "trial"] or str(field).begins_with("trial_"):
+						row.erase(field)
+				kept.append(row)
+		copy[key] = kept
+	return copy
+
+
 func _write_library_cache(body: Dictionary, saved_at: int) -> void:
 	var out := FileAccess.open(library_cache_path(), FileAccess.WRITE)
 	if out == null:
 		return
-	out.store_string(JSON.stringify({"saved_at": saved_at, "body": body}))
+	out.store_string(JSON.stringify({"saved_at": saved_at, "body": _offline_library(body)}))
 	out.close()
 
 
@@ -868,7 +1158,7 @@ func _read_library_cache() -> Dictionary:
 	var body = parsed.get("body", {})
 	if body is Dictionary and _library_body_ok(body):
 		_library_saved_at = saved_at
-		return body
+		return _offline_library(body)
 	return {}
 
 
@@ -959,6 +1249,10 @@ func is_routine_update_status(message: String) -> bool:
 
 
 func login_heading() -> String:
+	if _adding_name != "":
+		return "Sign in to %s again" % _adding_name
+	if is_authenticated():
+		return "Add another account"
 	if pending_uri.strip_edges() != "":
 		return "Sign in to continue to %s" % pending_uri.strip_edges()
 	return "Sign in with your Blazium account"
@@ -1001,7 +1295,13 @@ func login_view(state: int, url: String, code: String, verification_url: String,
 
 
 func current_login_view() -> Dictionary:
-	return login_view(login_state, login_url, login_code, login_verification_url, login_expires_in, browser_opened, login_error, login_notice)
+	var view := login_view(login_state, login_url, login_code, login_verification_url, login_expires_in, browser_opened, login_error, login_notice)
+	if view["link"] != "" and _adding:
+		view["lines"].append("If your browser shows a different account, choose \"Use another account\" there." if _adding_name != "" else "In your browser, choose \"Use another account\".")
+	# Someone who is signed in can always go back.
+	if is_authenticated():
+		view["cancel"] = true
+	return view
 
 
 ## The kept session is only a promise until the service accepts it. One cheap call checks it; a
@@ -1021,7 +1321,18 @@ func sign_out() -> void:
 	var host := _host()
 	if host != null and host.has_method("logout"):
 		host.logout()
+	_reset_account()
+	invalidate_library()
+	if LabPolicy.shared_computer():
+		forget_account_memory()
+	signed_out.emit()
+	login_state_changed.emit(0, "")
+
+
+func _reset_account() -> void:
 	profile = {}
+	_adding = false
+	_adding_name = ""
 	login_error = ""
 	login_url = ""
 	login_code = ""
@@ -1034,11 +1345,6 @@ func sign_out() -> void:
 	_set_account_step("")
 	_friends_loaded = false
 	_friend_names = {}
-	invalidate_library()
-	if LabPolicy.shared_computer():
-		forget_account_memory()
-	signed_out.emit()
-	login_state_changed.emit(0, "")
 
 
 ## Shared computer: drops everything the last account left in memory or on disk here, so nothing about
@@ -1048,10 +1354,11 @@ func forget_account_memory(keep_pending_link: bool = false) -> void:
 	_titles = {}
 	_owners = {}
 	_library = {}
-	_library_fresh = false
+	invalidate_library()
 	_library_live = false
 	_library_saved_at = 0
 	_free_games = {}
+	_managed = {}
 	_purchase_keys = {}
 	_purchase_flight = {}
 	_friend_names = {}

@@ -22,11 +22,27 @@ const PRODUCT_LABELS := {
 ## Starts the raw error when blazium-cli itself is missing, followed by the folder that was searched.
 const CLI_MISSING := "cli missing: "
 
+## Where the launcher's own setup may come from, the size it may have, and where it waits.
+const SETUP_SOURCES := ["https://cdn.blazium.online/launcher/", "https://github.com/blazium-games/games_launcher/releases/download/"]
+const SETUP_MAX_BYTES := 500 * 1024 * 1024
+const SETUP_FILE := "user://launcher-setup.exe"
+## Holds the version that a started setup should bring. A launcher that is older at its next start was not updated.
+const SETUP_NOTE := "user://launcher-update.json"
+
+const SETUP_READY := "The update is ready. Windows may ask for permission. The launcher then closes and opens again."
+const SETUP_RUNS := "The launcher is being updated. Try again when it has opened again."
+const NOT_UPDATED := "The launcher was not updated. This is still version %s. To try again, open your profile and choose Check for updates."
+
 var _dismissed: Dictionary = {}
 var _queue: Array = []
 var _products: Array = []
 var _busy: bool = false
 var _quit_when_idle: bool = false
+var _setup_pid := -1
+var _not_updated := ""
+## Tests replace these two.
+var _fetch_setup: Callable = _download_setup
+var _start_setup: Callable = OS.create_process
 var _dialog: ConfirmationDialog
 var _pending: Dictionary = {}
 var _last_summary: String = ""
@@ -149,10 +165,10 @@ func prompt_title(product: String) -> String:
 	return "%s Update Available" % str(PRODUCT_LABELS.get(product, product))
 
 
-func prompt_body(product: String, latest: String, current: String) -> String:
+func prompt_body(product: String, latest: String, current: String, ask: String = "Update now?") -> String:
 	var label := str(PRODUCT_LABELS.get(product, product))
 	var cur := current if not current.is_empty() else "(unknown)"
-	return "%s %s is available (current %s). Update now?" % [label, latest, cur]
+	return "%s %s is available (current %s). %s" % [label, latest, cur, ask]
 
 
 ## True when this computer's policy leaves launcher, blazium-cli and crash reporter updates to its administrator.
@@ -171,6 +187,10 @@ func check_and_prompt(clear_session_dismissals: bool = false) -> void:
 	if clear_session_dismissals:
 		clear_dismissals()
 	_busy = true
+	if take_failed_update():
+		# Ask again at the next start or when the person chooses it, not at once.
+		_dismissed["launcher"] = true
+		_not_updated = NOT_UPDATED % launcher_version()
 	status_changed.emit("Checking for updates…")
 	var data: Variant = await _run(PackedStringArray([
 		"update", "check",
@@ -180,7 +200,7 @@ func check_and_prompt(clear_session_dismissals: bool = false) -> void:
 	]))
 	if data == null:
 		_last_summary = friendly_update_error(_last_error if not _last_error.is_empty() else "Update check skipped")
-		status_changed.emit(_last_summary)
+		_say_summary()
 		_busy = false
 		return
 	var products: Array = []
@@ -198,12 +218,20 @@ func check_and_prompt(clear_session_dismissals: bool = false) -> void:
 	_queue = build_update_queue(products, _dismissed, is_portable_copy())
 	if _queue.is_empty():
 		_last_summary = check_status_summary(products, _queue)
-		status_changed.emit(_last_summary)
+		_say_summary()
 		_busy = false
 		return
 	_last_summary = "%d update(s) available" % _queue.size()
 	status_changed.emit(_last_summary)
 	_show_next()
+
+
+## The last line of a check. That the launcher was not updated is more important than the rest.
+func _say_summary() -> void:
+	if _not_updated != "":
+		_last_summary = _not_updated
+		_not_updated = ""
+	status_changed.emit(_last_summary)
 
 
 func _find_product_status(products: Array, name: String) -> Variant:
@@ -243,20 +271,21 @@ func _ensure_dialog() -> void:
 func _show_next() -> void:
 	if _queue.is_empty():
 		_busy = false
-		status_changed.emit(_last_summary)
+		_say_summary()
 		return
 	_pending = _queue.pop_front()
 	var product := str(_pending.get("product", ""))
 	var cur := str(_pending.get("current_version", ""))
 	var latest := str(_pending.get("latest_version", ""))
-	var body := prompt_body(product, latest, cur)
+	var package := product == "launcher" and packaged_update_block(install_dir(), OS.get_name()) != ""
+	var body := prompt_body(product, latest, cur, GET_PACKAGE) if package else prompt_body(product, latest, cur)
 	if product == "launcher" and _launcher_includes_cli:
 		body += "\nThis launcher update includes the latest blazium-cli."
 	if product == "launcher" and _launcher_includes_crash_reporter:
 		body += "\nThis launcher update includes the latest Blazium Crash Reporter."
 	_ensure_dialog()
 	_dialog.title = prompt_title(product)
-	_dialog.ok_button_text = "Update"
+	_dialog.ok_button_text = "Open download page" if package else "Update"
 	if product == "launcher" and is_portable_copy():
 		_dialog.ok_button_text = "Linux x86_64 (AppImage)"
 		body = latest + "\n" + PORTABLE_UPDATE + "\n" + PORTABLE_PAGE
@@ -307,12 +336,16 @@ func _on_accepted() -> void:
 		"launcher":
 			var blocked := packaged_update_block(install_dir(), OS.get_name())
 			if blocked != "":
+				_open_app_page()
 				_last_summary = blocked
 				status_changed.emit(_last_summary)
 				_dismissed["launcher"] = true
 				_queue = build_update_queue(_products, _dismissed, is_portable_copy())
 				_pending = {}
 				call_deferred("_show_next")
+				return
+			if OS.get_name() == "Windows":
+				await _update_with_setup(_pending)
 				return
 			# blazium-cli update apply --product launcher --current <version> --install-root <Games> --launch
 			var r: Variant = await _run(PackedStringArray([
@@ -363,6 +396,83 @@ func _on_accepted() -> void:
 	status_changed.emit(_last_summary)
 	_pending = {}
 	call_deferred("_show_next")
+
+
+## Updates the launcher with its Windows setup. The setup closes the launcher itself, after Windows allowed it, and opens
+## it again. So the launcher stays open until then, and nothing is lost when the person says no.
+func _update_with_setup(item: Dictionary) -> void:
+	var file := ProjectSettings.globalize_path(SETUP_FILE)
+	var sha := str(item.get("sha256", ""))
+	var size := int(item.get("size", 0))
+	var problem: String = await _fetch_setup.call(item, file)
+	var told := false
+	while problem == "" and update_quit_block(Installs.any_running(), Installs.install_in_progress()) != "":
+		if not told:
+			told = true
+			_last_summary = update_quit_block(true, true)
+			status_changed.emit(_last_summary)
+		await get_tree().create_timer(0.25).timeout
+	if problem == "":
+		# Checked right before the start, because the file may have waited for a game to end.
+		problem = CliTools.check_file(file, sha, size)
+	if problem == "":
+		problem = NOT_UPDATED % launcher_version()
+		var note := FileAccess.open(SETUP_NOTE, FileAccess.WRITE)
+		if note != null:
+			note.store_string(JSON.stringify({"version": str(item.get("latest_version", ""))}))
+			note.close()
+		_setup_pid = int(_start_setup.call(file, setup_args(install_dir())))
+		if _setup_pid > 0:
+			_last_summary = SETUP_READY
+			status_changed.emit(_last_summary)
+			while setup_running():
+				await get_tree().process_frame
+		_setup_pid = -1
+		take_failed_update()
+	# Still here, so the setup did not get as far as closing the launcher.
+	_not_updated = problem
+	_dismissed["launcher"] = true
+	_queue = build_update_queue(_products, _dismissed)
+	_pending = {}
+	_show_next.call_deferred()
+
+
+## True from the start of the setup until it ends. No game or install may start then, because the setup closes the launcher.
+func setup_running() -> bool:
+	return _setup_pid > 0 and OS.is_process_running(_setup_pid)
+
+
+func setup_args(folder: String) -> PackedStringArray:
+	return PackedStringArray(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/NOCLI", "/DIR=" + folder.replace("/", "\\"), "/LAUNCH"])
+
+
+func setup_url_allowed(url: String) -> bool:
+	if url.contains("@") or url.contains(" ") or url.contains("..") or url.contains("\\"):
+		return false
+	return SETUP_SOURCES.any(func (prefix: String) -> bool: return url.begins_with(prefix))
+
+
+## An empty string when the checked setup is in place, otherwise what to tell the person. The download ends with the launcher.
+func _download_setup(item: Dictionary, file: String) -> String:
+	var url := str(item.get("url", "")).strip_edges()
+	var size := int(item.get("size", 0))
+	if not setup_url_allowed(url) or size <= 0 or size > SETUP_MAX_BYTES:
+		return friendly_update_error("catalog")
+	var got := await _http(url, file, 3600.0)
+	if not bool(got.get("ok", false)):
+		return friendly_update_error("network is unreachable" if int(got.get("code", 0)) == 0 else "http %d" % int(got["code"]))
+	return CliTools.check_file(file, str(item.get("sha256", "")), size)
+
+
+## True once when a setup was started and this is still an older version. Also removes what the setup left.
+func take_failed_update() -> bool:
+	if FileAccess.file_exists(SETUP_FILE):
+		DirAccess.remove_absolute(SETUP_FILE)
+	if not FileAccess.file_exists(SETUP_NOTE):
+		return false
+	var note: Variant = JSON.parse_string(FileAccess.get_file_as_string(SETUP_NOTE))
+	DirAccess.remove_absolute(SETUP_NOTE)
+	return note is Dictionary and update_is_upgrade(str(note.get("version", "")), launcher_version())
 
 
 func resolve_cli() -> String:
@@ -566,13 +676,22 @@ func friendly_update_error(raw: String) -> String:
 			return "The update tool failed. Try again later."
 	return text
 
+## The .deb is in no package source, so "apt upgrade" does not find a new one. The person downloads it.
+const APP_PAGE := "https://blazium.games/app"
+const GET_PACKAGE := "Download the new .deb file from blazium.games/app and install it. Then start the launcher again."
+
+
 func packaged_update_block(exe_dir: String, os_name: String) -> String:
 	if os_name == "Windows":
 		return ""
 	var clean := exe_dir.replace("\\", "/")
 	if clean == "/opt/blazium/games" or clean.begins_with("/opt/blazium/games/"):
-		return "Update with your package manager"
+		return GET_PACKAGE
 	return ""
+
+
+func _open_app_page() -> void:
+	External.open(APP_PAGE)
 
 
 func update_quit_block(running: bool, installing: bool) -> String:
@@ -753,9 +872,9 @@ func _download_cli(target: String, os_name: String) -> Dictionary:
 	return {"ok": false, "error": last}
 
 
-func _http(url: String, file: String = "") -> Dictionary:
+func _http(url: String, file: String = "", seconds: float = 180.0) -> Dictionary:
 	var http := HTTPRequest.new()
-	http.timeout = 180.0
+	http.timeout = seconds
 	if file != "":
 		http.download_file = file
 	add_child(http)

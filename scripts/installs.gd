@@ -178,12 +178,14 @@ func uninstall(game_uid: String, close_running: bool = false) -> Dictionary:
 func launch(game_uid: String) -> Dictionary:
 	if is_mod(game_uid):
 		return {"ok": false, "error": "This is a mod. Start its game instead."}
-	if not Session.may_play(game_uid):
+	if not Session.may_play(game_uid, true):
 		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	if not is_installed(game_uid):
 		return {"ok": false, "error": "Not installed"}
 	if is_running(game_uid):
 		return {"ok": true, "status": "running"}
+	if LauncherUpdates.setup_running():
+		return {"ok": false, "error": LauncherUpdates.SETUP_RUNS}
 	var check := _verified_launch(game_uid)
 	if not bool(check.get("ok", false)):
 		return check
@@ -205,6 +207,8 @@ func _verified_launch(game_uid: String) -> Dictionary:
 	if exe.is_empty() or not FileAccess.file_exists(exe):
 		return {"ok": false, "error": "Installed file is missing"}
 	var record := read_record(game_uid)
+	if not Session.may_start_build(game_uid, str(record.get("channel", ""))):
+		return {"ok": false, "error": "Your current access does not include this build."}
 	var want := checksum_hex(str(record.get("launch_sha256", "")))
 	if want == "" or _norm_path(str(record.get("path", ""))) != _norm_path(exe):
 		return {"ok": false, "error": "Reinstall this game. Its launch file was not verified at install."}
@@ -233,8 +237,8 @@ func is_screensaver(game_uid: String) -> bool:
 
 # configure_screensaver opens the screensaver's own settings dialog (/c).
 func configure_screensaver(game_uid: String) -> Dictionary:
-	if not Session.may_play(game_uid):
-		return {"ok": false, "error": "You do not own this game"}
+	if not Session.may_play(game_uid, true):
+		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	var check := _verified_launch(game_uid)
 	if not bool(check.get("ok", false)):
 		return check
@@ -250,8 +254,8 @@ func configure_screensaver(game_uid: String) -> Dictionary:
 # install_windows_screensaver hands the verified .scr to Windows, which copies it into the Windows
 # folder and opens the Screen Saver install dialog. The person chooses whether to make it active.
 func install_windows_screensaver(game_uid: String) -> Dictionary:
-	if not Session.may_play(game_uid):
-		return {"ok": false, "error": "You do not own this game"}
+	if not Session.may_play(game_uid, true):
+		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	if os_name() != "windows":
 		return {"ok": false, "error": "Screensavers install on Windows only"}
 	var check := _verified_launch(game_uid)
@@ -386,8 +390,11 @@ func _lab_package(prepared: Dictionary, part: String) -> Dictionary:
 func _prepare(game_uid: String, file_uid: String, picked: String = "") -> Dictionary:
 	if not Session.is_authenticated():
 		return {"ok": false, "error": "Sign in first"}
-	if not Session.may_play(game_uid):
+	if not Session.may_play(game_uid, true):
 		return {"ok": false, "error": Session.not_yours_text(game_uid)}
+	var closed: String = Session.no_install_text(game_uid)
+	if closed != "":
+		return {"ok": false, "error": closed}
 	var listing := Session.files(game_uid)
 	var issue := listing_failure_text(listing)
 	if issue != "":
@@ -577,7 +584,7 @@ func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 	for row in rows:
 		if not (row is Dictionary):
 			continue
-		if not bool(row.get("downloadable", false)):
+		if bool(row.get("hidden", false)) or not bool(row.get("downloadable", false)):
 			continue
 		var uid := str(row.get("file_uid", ""))
 		if uid.is_empty():
@@ -596,7 +603,7 @@ func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 ## The channel to download from and its file, or empty values when there is none. A named channel is
 ## strict. Without one, the channel the person follows comes first and then the others in a fixed order,
 ## because the builds of an alpha can be on stable and the other way round. The service lists only files
-## this person may download; dev and custom are for the managers of the game.
+## this person may download. A Developer gets dev explicitly, never as a fallback.
 func pick_download(listing: Dictionary, channel: String, host_os: String) -> Dictionary:
 	var order: Array = [resolve_channel(channel, str(listing.get("channel", "")))]
 	if channel.strip_edges() == "":
@@ -618,7 +625,7 @@ func browser_instead(rows: Variant, host_os: String) -> bool:
 	for row in rows:
 		if not (row is Dictionary):
 			continue
-		if str(row.get("os", "")).to_lower() != "web" or not bool(row.get("downloadable", false)):
+		if bool(row.get("hidden", false)) or str(row.get("os", "")).to_lower() != "web" or not bool(row.get("downloadable", false)):
 			continue
 		if str(row.get("channel", "")).to_lower() == "dev":
 			continue
@@ -627,25 +634,58 @@ func browser_instead(rows: Variant, host_os: String) -> bool:
 
 
 ## True when nothing can be downloaded here and a web build can be played.
-func plays_in_browser(listing: Dictionary) -> bool:
-	return str(pick_download(listing, "", os_name())["file_uid"]) == "" and browser_instead(listing.get("files", []), os_name())
+func plays_in_browser(listing: Dictionary, game_uid: String = "") -> bool:
+	return not LabPolicy.store_hidden() and _browser_only(listing, game_uid)
+
+
+func _browser_only(listing: Dictionary, game_uid: String = "") -> bool:
+	if not Session.browser_open(game_uid):
+		return false
+	if Session.no_install_text(game_uid) == "" and str(pick_download(listing, "", os_name())["file_uid"]) != "":
+		return false
+	# The browser may keep an older build than the file list shows, so the notice decides.
+	if not Session.sale_notice(game_uid).is_empty():
+		return true
+	if browser_instead(listing.get("files", []), os_name()):
+		return true
+	# Developer inventory lists only desktop files. The live library records
+	# whether the same game can start a browser session on the store.
+	if (game_uid.is_empty() or not Session.library_is_live() or not Session.ok(listing)
+			or not is_same(listing.get("game_uid"), game_uid) or not is_same(listing.get("manager"), false)
+			or not is_same(listing.get("channel"), "dev") or not (listing.get("files") is Array)):
+		return false
+	var row := Session.library_row(game_uid)
+	return (Session.is_team_row(row) and is_same(row.get("can_manage"), false)
+			and is_same(row.get("has_browser_build"), true))
 
 
 ## Why nothing can be installed from this list, or "" when something can. A list that failed to load
 ## says nothing about the builds, so it gives "" too.
-func no_download_text(listing: Dictionary, channel: String = "") -> String:
+func no_download_text(listing: Dictionary, channel: String = "", game_uid: String = "") -> String:
 	if listing_failure_text(listing) != "" or pick_listed_file(listing, channel) != "":
 		return ""
-	if plays_in_browser(listing):
-		return BROWSER_TEXT
+	if _browser_only(listing, game_uid):
+		return LabPolicy.STORE_OFF if LabPolicy.store_hidden() else BROWSER_TEXT
 	return missing_text(channel, listing.get("files", []), os_name())
 
 
+## A bare player URL has no browser session. The store checks the viewer and starts
+## the session when they choose Play. Never put the launcher's credentials in a link.
 func browser_url(game_uid: String) -> String:
 	var uid := game_uid.strip_edges()
-	if uid == "":
+	if uid == "" or LabPolicy.store_hidden():
 		return ""
-	return "https://%s.play.blazium.online/" % uid
+	var row := Session.library_row(uid)
+	var owner := Session.overview_text(row, ["developer", "username"])
+	var slug := Session.overview_text(row, ["vanity_name"])
+	if owner.is_empty():
+		owner = Session.owner_name(uid)
+	if owner.is_empty():
+		var details := Session.overview(uid)
+		owner = Session.overview_text(details, ["username", "developer"])
+		slug = Session.overview_text(details, ["vanity_name"])
+	var page := Session.store_url({"username": owner, "vanity_name": uid if slug.is_empty() else slug})
+	return "https://blazium.games/library" if page.is_empty() else page + "#play"
 
 
 func pick_file(game_uid: String, channel: String) -> String:
@@ -665,7 +705,7 @@ func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Di
 	# The account's follow wins when the files API names stable, alpha, or beta
 	# and that is not the channel already installed. The offer is only a plan.
 	# It does not win without a build there: that install came from another channel and stays on it.
-	# A manager follows nothing, so the installed channel stays too.
+	# For a manager, changing the followed channel never replaces the installed build by itself.
 	if (followed == "stable" or followed == "alpha" or followed == "beta") and followed != installed and not (bool(listing.get("manager", false)) and CHANNELS.has(installed)):
 		if not CHANNELS.has(installed) or pick_from_rows(listing.get("files", []), followed, host_os) != "":
 			chosen = followed
@@ -720,9 +760,42 @@ func _may_update(game_uid: String) -> bool:
 
 
 func offer_for(game_uid: String) -> Dictionary:
-	if not is_installed(game_uid) or not _may_update(game_uid):
+	if not is_installed(game_uid) or not _may_update(game_uid) or Session.no_install_text(game_uid) != "":
 		return {}
 	return plan_update(read_record(game_uid), Session.files(game_uid), os_name())
+
+
+## Install records are shared by the computer, while build permissions belong to an account.
+## Only change the choices on screen. Start and install still require their own fresh checks.
+func installed_actions(game_uid: String, inventory: Variant = null) -> Dictionary:
+	if not is_installed(game_uid) or not _may_update(game_uid) or not Session.safety_lock(game_uid).is_empty():
+		return {"play": false, "browser": false, "offer": {}}
+	var listing: Dictionary = Session.files(game_uid) if inventory == null else inventory
+	var actions := actions_for_record(game_uid, read_record(game_uid), listing)
+	if Session.no_install_text(game_uid) != "":
+		actions.offer = {}
+	return actions
+
+
+func actions_for_record(game_uid: String, record: Dictionary, listing: Dictionary) -> Dictionary:
+	var channel := str(record.get("channel", ""))
+	var playable := Session.may_start_build(game_uid, channel)
+	var offer := plan_update(record, listing, os_name())
+	# A fresh Developer inventory can offer a manual switch even when a public
+	# stable copy can still be played. Never schedule this as a background update.
+	var testing := Session.team_access(game_uid) and is_same(Session.library_row(game_uid).get("can_manage"), false)
+	var same_game := Session.ok(listing) and is_same(listing.get("game_uid"), game_uid)
+	var scoped := same_game and is_same(listing.get("manager"), false) and is_same(listing.get("channel"), "dev")
+	if testing and channel != "dev":
+		offer = {}
+		if scoped and allowed_channel(channel):
+			var file := pick_from_rows(listing.get("files", []), "dev", os_name())
+			if file != "":
+				offer = {"channel": "dev", "from": channel, "file_uid": file}
+	elif offer.get("channel") == "dev" and not ((testing and scoped) or (same_game and is_same(listing.get("manager"), true))):
+		offer = {}
+	var browser := not playable and offer.is_empty() and plays_in_browser(listing, game_uid)
+	return {"play": playable, "browser": browser, "offer": offer}
 
 
 func pending_update_count() -> int:
@@ -759,7 +832,7 @@ func revoked_game_uids() -> PackedStringArray:
 	if not Session.library_is_live():
 		return ids
 	for game_uid in installed_game_uids():
-		if not Session.may_play(game_uid):
+		if not Session.may_play(game_uid) and Session.safety_lock(game_uid).is_empty():
 			ids.append(game_uid)
 	return ids
 
@@ -824,7 +897,7 @@ func _file_row(listing: Dictionary, file_uid: String, channel: String = "") -> D
 		return {}
 	var first := {}
 	for row in rows:
-		if row is Dictionary and str(row.get("file_uid", "")) == file_uid:
+		if row is Dictionary and not bool(row.get("hidden", false)) and str(row.get("file_uid", "")) == file_uid:
 			if channel == "" or str(row.get("channel", "")).to_lower() == channel:
 				return row
 			if first.is_empty():
@@ -1423,7 +1496,7 @@ func available_channels(rows: Variant, host_os: String) -> PackedStringArray:
 	for row in rows:
 		if not (row is Dictionary):
 			continue
-		if not bool(row.get("downloadable", false)):
+		if bool(row.get("hidden", false)) or not bool(row.get("downloadable", false)):
 			continue
 		if str(row.get("os", "")).to_lower() != host_os:
 			continue
@@ -1444,7 +1517,7 @@ func missing_text(channel: String, rows: Variant, host_os: String) -> String:
 	var failed := false
 	var others := false
 	for row in rows if rows is Array else []:
-		if not (row is Dictionary) or (asked != "" and str(row.get("channel", "")).to_lower() != asked):
+		if not (row is Dictionary) or bool(row.get("hidden", false)) or (asked != "" and str(row.get("channel", "")).to_lower() != asked):
 			continue
 		if str(row.get("os", "")).to_lower() != host_os:
 			others = others or bool(row.get("downloadable", false))
@@ -1488,6 +1561,8 @@ func cancel_download(game_uid: String) -> void:
 
 
 func _claim_install(game_uid: String) -> Dictionary:
+	if LauncherUpdates.setup_running():
+		return {"ok": false, "error": LauncherUpdates.SETUP_RUNS}
 	if is_running(game_uid):
 		return {"ok": false, "error": "This game is running"}
 	if _installing.has(game_uid):

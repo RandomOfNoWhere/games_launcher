@@ -42,6 +42,34 @@ func check(cond: bool, message: String) -> void:
 		push_error(message)
 
 
+## The launcher as the .deb installs it: the question opens the download page and starts no update.
+func _package_question() -> void:
+	var script := GDScript.new()
+	script.source_code = """extends "res://scripts/launcher_updates.gd"
+var opened := 0
+var ran := 0
+func install_dir() -> String:
+	return "/opt/blazium/games"
+func _open_app_page() -> void:
+	opened += 1
+func _run(_args: PackedStringArray) -> Variant:
+	ran += 1
+	return null
+"""
+	check(script.reload() == OK, "the package launcher compiles")
+	var package: Node = script.new()
+	root.add_child(package)
+	package._queue = [{"product": "launcher", "update_available": true, "latest_version": "9999.0.0", "current_version": "0.1.0", "sha256": "ab".repeat(32)}]
+	package._show_next()
+	check(package._dialog.dialog_text == "BlaziumLauncher 9999.0.0 is available (current 0.1.0). Download the new .deb file from blazium.games/app and install it. Then start the launcher again.", "the question says how to update, got %s" % package._dialog.dialog_text)
+	check(package._dialog.ok_button_text == "Open download page", "the button opens the page")
+	package._on_accepted()
+	check(package.opened == 1 and package.ran == 0, "the page opens once and blazium-cli does not start")
+	check(package.get_last_summary() == package.GET_PACKAGE, "the status repeats what to do")
+	package._dialog.queue_free()
+	package.queue_free()
+
+
 func _launcher_updates(updates: Node) -> void:
 	var products: Array = [
 		{"product": "launcher", "update_available": true, "latest_version": "0.2.0", "current_version": "0.1.0", "sha256": "ab".repeat(32)},
@@ -150,7 +178,9 @@ func _channels(installs: Node) -> void:
 	check(installs.pick_from_rows(web_only, "stable", "windows") == "", "a web row is never downloaded")
 	check(installs.browser_instead(web_only, "windows"), "a web-only game plays in the browser")
 	check(not installs.browser_instead(rows, "windows"), "a windows download is not browser-only")
-	check(installs.browser_url("game-1") == "https://game-1.play.blazium.online/", "the play link uses the game id")
+	root.get_node("Session").remember_owner("game-1", "Studio")
+	var link: String = installs.browser_url("game-1")
+	check(link == "https://studio.blazium.games/game-1#play" and root.get_node("External").allowed(link), "the store can start a browser session by game id")
 
 
 func _checksums(installs: Node) -> void:
@@ -589,7 +619,12 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(cand.size() == 3 and cand[0].ends_with("Games/blazium-cli.exe") and cand[2] == "C:/Program Files/Blazium/blazium-cli.exe", "the shared Blazium folder is the last place for the update tool, got %s" % [cand])
 	check(updates.cli_candidates("D:/dev/engine/bin", "Windows").size() == 2, "an unrelated parent folder is never searched")
 	check(updates.cli_candidates("/opt/blazium/games", "Linux").size() == 2, "Linux looks only in the install folder")
-	check(updates.packaged_update_block("/opt/blazium/games", "Linux") == "Update with your package manager", "a root-owned Linux install points at the package manager")
+	check(updates.packaged_update_block("/opt/blazium/games", "Linux") == updates.GET_PACKAGE, "a Linux package install names the .deb and where to get it")
+	check(updates.packaged_update_block("C:/Program Files/Blazium/Games", "Windows") == "", "Windows updates itself")
+	check(root.get_node("External").allowed(updates.APP_PAGE), "the download page may be opened")
+	check(updates.prompt_body("launcher", "0.2.0", "0.1.0") == "BlaziumLauncher 0.2.0 is available (current 0.1.0). Update now?", "the question elsewhere stays")
+	if OS.get_name() == "Linux":
+		_package_question()
 	check(updates.update_quit_block(true, false).find("running") >= 0, "a running game delays the update quit")
 	check(updates.update_quit_block(false, false) == "", "an idle launcher can quit for an update")
 	check(installs.http_failure_text(0).contains("firewall"), "a lost connection is not download failed 0")
@@ -681,6 +716,18 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 			friend_calls += 1
 	check(friend_calls == 1, "friend checks do not fetch on every line")
 	check(session.friend_action_status({"success": false, "error": {"message": "no"}}, false).find("no") >= 0, "decline errors are shown")
+	# New releases also lists games that only play in the browser, each game once.
+	var released: Dictionary = session.join_releases({"os": "windows", "games": [{"uid": "native"}, {"uid": "both"}]}, {"games": [{"uid": "both"}, {"uid": "web"}]})
+	check(str((released["games"] as Array).map(func (g): return g["uid"])) == str(["native", "both", "web"]), "new releases joins native and browser games once")
+	check((session.join_releases({"games": []}, {"games": [{"uid": "web"}]})["games"] as Array).size() == 1, "new releases is not empty when every new game plays in the browser")
+	check((session.join_releases({"games": [{"uid": "native"}]}, {})["games"] as Array).size() == 1, "new releases keeps native games when the browser list fails")
+	session._host_log = []
+	session._scripted = {"get_shelf": {"success": true, "data": {"games": [{"uid": "a"}]}}}
+	check((session.shelf("new")["games"] as Array).size() == 1 and session._host_log.count("get_shelf") == 2, "new releases asks for this system and the browser")
+	session.shelf("community")
+	check(session._host_log.count("get_shelf") == 3, "other shelves ask once")
+	session._scripted = {}
+	session._host_log = []
 	# Home never opens on an empty hero while some shelf has games.
 	var main_script := load("res://scripts/main.gd")
 	var shelf_rows := [["New", [{"uid": "a"}, {"uid": "b"}]], ["Community", [{"uid": "c"}]]]

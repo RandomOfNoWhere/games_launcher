@@ -63,7 +63,7 @@ It also:
    **Linux:** `sudo apt install ./blazium-games_<version>_amd64.deb`, or download `BlaziumLauncher-<version>-x86_64.AppImage`, run `chmod +x` on it, and start it. The AppImage does not need root.
 3. Open Blazium Games and sign in.
 
-There is no macOS or arm64 build. Once installed, the app updates itself.
+There is no macOS or arm64 build. On Windows, the installed app updates itself. On Linux, download the new `.deb` from [blazium.games/app](https://blazium.games/app) and install it with the same command.
 
 ## For developers
 
@@ -83,7 +83,7 @@ Desktop player for [Blazium Games](https://blazium.games). It installs and plays
 
 
 
-Download BlaziumLauncher from [blazium.games/app](https://blazium.games/app). That page shows the version, filenames, sizes, and checksums from the launcher catalog. Windows 10 or 11, 64-bit: run the signed setup. The program is `BlaziumLauncher.exe` at `{autopf}\Blazium\Games`, with `crash_reporter.exe` beside it. `blazium-cli` and `chauffeur` live in `{autopf}\Blazium`, next to `Engine` (BlaziumHub). Crash reports go to `https://crash.blazium.app/v1/reports`. Linux is the Debian package `blazium-games_<version>_amd64.deb` (installs to `/opt/blazium/games` with `sudo apt install ./blazium-games_<version>_amd64.deb`) and the portable `BlaziumLauncher-<version>-x86_64.AppImage`. There is no arm64 or macOS build. On Windows, an installed app updates itself from the catalog. The catalog lists the `.deb` before the AppImage, and `blazium-cli update apply --product launcher` installs that `.deb`.
+Download BlaziumLauncher from [blazium.games/app](https://blazium.games/app). That page shows the version, filenames, sizes, and checksums from the launcher catalog. Windows 10 or 11, 64-bit: run the signed setup. The program is `BlaziumLauncher.exe` at `{autopf}\Blazium\Games`, with `crash_reporter.exe` beside it. `blazium-cli` and `chauffeur` live in `{autopf}\Blazium`, next to `Engine` (BlaziumHub). Crash reports go to `https://crash.blazium.app/v1/reports`. Linux is the Debian package `blazium-games_<version>_amd64.deb` (installs to `/opt/blazium/games` with `sudo apt install ./blazium-games_<version>_amd64.deb`) and the portable `BlaziumLauncher-<version>-x86_64.AppImage`. There is no arm64 or macOS build. On Windows, an installed app updates itself from the catalog. On Linux, it opens the download page, because the `.deb` has no package source. The catalog lists the `.deb` before the AppImage, and `blazium-cli update apply --product launcher` installs that `.deb`.
 
 The release job also publishes the installers to `https://cdn.blazium.online/launcher/<version>/` and the catalog to `https://cdn.blazium.online/launcher/launcher.json`. The launcher, its installer and chauffeur come from the games CDN, `cdn.blazium.online`. BlaziumHub, `blazium-cli` and `crash_reporter` come from the engine CDN, `cdn.blazium.app`. `blazium-cli update` reads the games CDN catalog first and falls back to the `launcher.json` on the GitHub release. The upload uses the `DO_ACCESS_KEY`, `DO_SECRET_KEY`, `DO_SPACE_NAME` and `DO_SPACE_REGION` secrets from the `production` environment, so it waits for an approval.
 

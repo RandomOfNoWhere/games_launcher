@@ -4,6 +4,7 @@ extends Control
 const Brand := preload("res://scripts/brand.gd")
 const StoreInfo := preload("res://scripts/store_info.gd")
 const Browse := preload("res://scripts/browse.gd")
+const Accounts := preload("res://scripts/accounts.gd")
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CrashChoice := preload("res://scripts/crash_choice.gd")
 const MOD_RISK := "A mod can run code. It can do everything that the game can do on this computer, such as reading and deleting files. Use only mods from people you trust."
@@ -25,6 +26,8 @@ var _actions: HFlowContainer
 var _action_host: Node
 var _grids: Array = []
 var _browse: Browse
+var _accounts: Accounts
+var _account_button: Button
 var _return_to_browse := {}
 var _compact := false
 var _page: String = ""
@@ -105,6 +108,9 @@ func _ready() -> void:
 	_poll.wait_time = 3.0
 	_poll.timeout.connect(_tick_top_up)
 	add_child(_poll)
+	_accounts = Accounts.new()
+	_accounts.name = "Accounts"
+	add_child(_accounts)
 	Shell.navigate.connect(_show)
 	Shell.flash.connect(_note)
 	Session.login_url_ready.connect(_on_login_url)
@@ -114,6 +120,7 @@ func _ready() -> void:
 	# Chat status (connected, reconnecting, login failed) belongs to the Chat window, not to the store pages.
 	Installs.progress.connect(_on_install_progress)
 	Session.authenticated.connect(func () -> void:
+		_paint_account()
 		_show("home", {})
 		_offer_game_updates()
 	)
@@ -190,6 +197,12 @@ func _chrome() -> Control:
 		Shell.open_chat()
 	)
 	bar.add_child(_chat_button)
+	_account_button = Brand.button("", "NavLink")
+	_account_button.name = "AccountButton"
+	_account_button.custom_minimum_size = Vector2(40, 40)
+	_account_button.pressed.connect(func () -> void: _accounts.open())
+	bar.add_child(_account_button)
+	_paint_account()
 	# With chat turned off there is no Chat button and no connection state to show.
 	_chat_state.visible = not LabPolicy.chat_disabled()
 	_chat_button.visible = not LabPolicy.chat_disabled()
@@ -205,6 +218,19 @@ func _chrome() -> Control:
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.add_child(rule)
 	return wrap
+
+
+## The picture at the top right opens the account switcher. An older host has none.
+func _paint_account() -> void:
+	_account_button.visible = Session.accounts_supported()
+	for child in _account_button.get_children():
+		_account_button.remove_child(child)
+		child.queue_free()
+	var name := Session.text_of(Session.profile.get("username", ""))
+	_account_button.tooltip_text = "Switch accounts" if name == "" else "%s: switch accounts" % name
+	var picture := Accounts.avatar(name, Session.text_of(Session.profile.get("avatar_url", "")))
+	picture.position = Vector2(4, 4)
+	_account_button.add_child(picture)
 
 
 func _on_unread(total: int) -> void:
@@ -447,6 +473,14 @@ func _on_login_state(state: int, error: String) -> void:
 	# A failure shows the sign-in page wherever the person is. Progress only redraws the page they
 	# are already on, so the link, the code and the buttons always match what the host is doing.
 	var failed := Session.login_failure_text(state, error) != "" or Session.login_error != ""
+	if Session.is_authenticated():
+		# Adding an account was cancelled, or its link ran out while the person did something else.
+		if failed and _page != "login":
+			Session.cancel_login()
+			return
+		if state == 0 and _page == "login":
+			_show("home", {})
+			return
 	if _page == "login" or failed:
 		_show("login", {})
 
@@ -561,6 +595,15 @@ func _login() -> void:
 		big.autowrap_mode = TextServer.AUTOWRAP_OFF
 		big.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		box.add_child(big)
+	if not bool(view["cancel"]) and not Session.is_authenticated() and not Session.accounts().is_empty():
+		var kept := Accounts.rows(func (problem: String) -> void:
+			if _page == "login" and not Session.is_authenticated():
+				_show("login", {})
+			if problem != "":
+				_note(problem)
+		)
+		kept.custom_minimum_size = Vector2(380, 0)
+		box.add_child(kept)
 	var sign_row := HBoxContainer.new()
 	sign_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	sign_row.add_theme_constant_override("separation", 8)
@@ -616,7 +659,11 @@ func _shared_computer_option(box: VBoxContainer, sign_in: Button, crashes: VBoxC
 		sign_in.disabled = false
 		if enabled:
 			Session.forget_account_memory(true)
+			Session.forget_accounts()
 			CrashChoice.choose(false)
+		else:
+			Session.keep_accounts(true)
+		_paint_account()
 		CrashChoice.refresh(crashes)
 		hint.text = _shared_hint(false, enabled)
 	)
@@ -626,7 +673,7 @@ func _shared_hint(managed: bool, enabled: bool) -> String:
 	if LabPolicy.choice_failed():
 		return "Could not save. Check folder permissions and select the box again."
 	if not enabled:
-		return "Select to sign out when the launcher closes."
+		return "Select to sign out when the launcher closes." if Session.accounts().is_empty() else "Select to sign out all accounts here now, and again when the launcher closes."
 	var reason := "Set by your administrator." if managed else "Stays on until you uncheck it."
 	return "%s Closing the launcher signs you out here. Sign out of your browser separately." % reason
 
@@ -734,17 +781,23 @@ func _library() -> void:
 	var seen := {}
 	var any := false
 	for row in _rows(body, ["library", "games"]):
-		if row is Dictionary:
-			seen[str(row.get("game_uid", ""))] = true
-			any = true
-			_owned_row(row)
+		if not row is Dictionary:
+			continue
+		var game_uid := str(row.get("game_uid", ""))
+		if game_uid.is_empty() or seen.has(game_uid):
+			continue
+		if row.get("source") == "developer" and not Session.is_team_row(row):
+			continue
+		seen[game_uid] = true
+		any = true
+		_owned_row(row)
 	if Session.library_is_live():
 		var lost: Array[String] = []
 		for uid in Installs.installed_game_uids():
 			if bool(seen.get(uid, false)):
 				continue
 			any = true
-			# A free game and a developer's own game have no library entry, and both can be played.
+			# Free games and games managed on older hosts may have no library entry.
 			if Session.may_play(uid):
 				_owned_row({"game_uid": uid, "name": _installed_name(uid)})
 			else:
@@ -825,6 +878,12 @@ func _profile() -> void:
 			if LauncherUpdates:
 				LauncherUpdates.check_and_prompt(true)
 		)
+	if Session.accounts_supported():
+		var change := _press("Switch accounts", "Button", func () -> void:
+			_accounts.open()
+		)
+		change.name = "SwitchAccountsButton"
+		_body.add_child(change)
 	var sign_out := _press("Sign out", "Button", func () -> void:
 		Session.sign_out()
 	)
@@ -918,6 +977,7 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 		name = uid
 	_set_title("")
 	var owned := bool(snap.get("owned", false))
+	var team := bool(snap.get("team_access", false))
 	var dev := str(_field(body, ["username", "developer"]))
 	var summary := str(_field(body, ["summary", "description", "tagline"]))
 	var wide := _content_width() >= 900.0
@@ -946,11 +1006,11 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	else:
 		_body.add_child(details)
 		_body.add_child(buy)
-	if LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body):
+	if not team and LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body):
 		_editions(body, details if wide else _body)
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
 	_game_extras(uid, body, details if wide else _body)
-	if (owned or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
+	if (owned or team or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
 		_launch(uid)
 
 
@@ -1179,6 +1239,43 @@ func _store_page_action(body: Dictionary) -> void:
 	)
 
 
+## Why a game is locked, and whom to ask.
+func _lock_box(lock: Dictionary) -> Control:
+	var box := VBoxContainer.new()
+	box.name = "GameLock"
+	box.add_theme_constant_override("separation", 8)
+	box.add_child(_heading(str(lock.get("title", "This game is locked"))))
+	box.add_child(_line(Session.lock_text(lock)))
+	if LabPolicy.store_hidden():
+		return box
+	var links := HFlowContainer.new()
+	links.add_theme_constant_override("h_separation", 8)
+	links.add_theme_constant_override("v_separation", 8)
+	for item: Array in [["Contact the developer", "developer_url"], ["Contact our staff", "support_url"]]:
+		var url := str(lock.get(item[1], ""))
+		if External.allowed(url):
+			links.add_child(_press(item[0], "Button", func () -> void:
+				_open_store_page(url)
+			))
+	box.add_child(links)
+	return box
+
+
+## The page of a game that can't be installed now, or that must not start.
+func _locked_page(uid: String, title: String) -> void:
+	_set_title(title)
+	var lock := Session.safety_lock(uid)
+	_host().add_child(_lock_box(Session.sale_notice(uid) if lock.is_empty() else lock))
+	if Installs.plays_in_browser({}, uid):
+		_action("Play in your browser", func () -> void:
+			_open_store_page(Installs.browser_url(uid))
+		)
+	if Installs.is_installed(uid):
+		_action("Uninstall", func () -> void:
+			_confirm_uninstall(uid, title)
+		)
+
+
 func _open_store_page(url: String) -> void:
 	if not External.open(url):
 		_note("No browser opened. Copy this link: %s" % url)
@@ -1190,6 +1287,9 @@ func _install(uid: String, channel: String) -> void:
 	var access := Session.play_options(uid)
 	if access.join:
 		_join_offer(access.overview)
+		return
+	if Session.no_install_text(uid) != "":
+		_locked_page(uid, Session.display_name(Session.game_title(uid), uid))
 		return
 	if not access.play:
 		if not LabPolicy.may_buy(LabPolicy.active()) or not access.buy:
@@ -1211,10 +1311,10 @@ func _install(uid: String, channel: String) -> void:
 	var picked := Installs.pick_download(listing, channel, Installs.os_name())
 	var file_uid := str(picked["file_uid"])
 	if file_uid.is_empty():
-		_note(Installs.no_download_text(listing, channel))
-		if Installs.plays_in_browser(listing):
+		_note(Installs.no_download_text(listing, channel, uid))
+		if Installs.plays_in_browser(listing, uid):
 			_action("Play in your browser", func () -> void:
-				External.open(Installs.browser_url(uid))
+				_open_store_page(Installs.browser_url(uid))
 			)
 		return
 	var name := Session.display_name(Session.game_title(uid), uid)
@@ -1265,7 +1365,11 @@ func _install_prompt(uid: String, channel: String) -> void:
 	var wanted := channel.strip_edges().to_lower()
 	# Asks for the library again first, so the offer below follows today's access.
 	var access := Session.play_options(uid)
-	var offer := Installs.offer_for(uid)
+	if not Session.safety_lock(uid).is_empty() or (Session.no_install_text(uid) != "" and not Installs.is_installed(uid)):
+		_locked_page(uid, title)
+		return
+	var actions := Installs.installed_actions(uid)
+	var offer: Dictionary = actions.offer
 	if wanted != "" and str(offer.get("channel", wanted)) != wanted:
 		offer = {}
 	var record := Installs.read_record(uid)
@@ -1307,7 +1411,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 			_action(Installs.offer_label(offer), func () -> void:
 				Shell.install_game(uid, next)
 			)
-			if not Installs.is_mod(uid):
+			if actions.play and not Installs.is_mod(uid):
 				_action("Play current version", func () -> void:
 					_launch(uid)
 				)
@@ -1315,10 +1419,20 @@ func _install_prompt(uid: String, channel: String) -> void:
 		"installed":
 			_set_title(title)
 			_body.add_child(_line("%s is already installed." % title))
-			if not Installs.is_mod(uid):
+			if actions.play and not Installs.is_mod(uid):
 				_action("Play", func () -> void:
 					_launch(uid)
 				)
+			if not actions.play and not Installs.is_mod(uid):
+				if actions.browser:
+					_action("Play in your browser", func () -> void:
+						_open_store_page(Installs.browser_url(uid))
+					)
+				else:
+					_action("Back to library", func () -> void:
+						Shell.show_page("library")
+					)
+				return
 			_action("Reinstall", func () -> void:
 				Shell.install_game(uid, str(record.get("channel", "")))
 			)
@@ -1329,19 +1443,19 @@ func _install_prompt(uid: String, channel: String) -> void:
 			_action("Switch to %s" % wanted, func () -> void:
 				Shell.install_game(uid, channel)
 			)
-			if not Installs.is_mod(uid):
+			if actions.play and not Installs.is_mod(uid):
 				_action("Play current version", func () -> void:
 					_launch(uid)
 				)
 			return
 	var listing := Session.files(uid)
-	var missing := Installs.no_download_text(listing, channel)
+	var missing := Installs.no_download_text(listing, channel, uid)
 	if missing != "":
 		_set_title(title)
 		_body.add_child(_line(missing))
-		if Installs.plays_in_browser(listing):
+		if Installs.plays_in_browser(listing, uid):
 			_action("Play in your browser", func () -> void:
-				External.open(Installs.browser_url(uid))
+				_open_store_page(Installs.browser_url(uid))
 			)
 		return
 	# Without a list there is no channel to name. The install says what went wrong.
@@ -1386,6 +1500,9 @@ func _play(uid: String) -> void:
 	var name := Session.display_name(Session.game_title(uid), uid)
 	_set_title(name)
 	var access := Session.play_options(uid)
+	if not Session.safety_lock(uid).is_empty():
+		_locked_page(uid, name)
+		return
 	if not access.play:
 		_pay_panel(uid, false, access.overview)
 		if Installs.is_installed(uid):
@@ -1397,21 +1514,37 @@ func _play(uid: String) -> void:
 	var card := Brand.panel()
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
-	var pills := HBoxContainer.new()
-	pills.add_theme_constant_override("separation", 8)
-	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
-	var seat := Session.seat_label(Session.library_row(uid))
+	var row := Session.library_row(uid)
+	var pills := HFlowContainer.new()
+	pills.add_theme_constant_override("h_separation", 8)
+	var listing := Session.files(uid)
+	var actions := Installs.installed_actions(uid, listing)
+	var offer: Dictionary = actions.offer
+	pills.add_child(Brand.status_pill(_library_state(uid, offer), _library_tone(uid, offer)))
+	if row.get("can_manage") == true or Session.is_team_row(row):
+		pills.add_child(Brand.status_pill("Team access", "accent"))
+	var seat := Session.seat_label(row)
 	if seat != "":
 		pills.add_child(Brand.status_pill(seat, "accent"))
 	var played := StoreInfo.play_time_text(Session.play_seconds(uid))
 	if played != "":
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
-	var listing := Session.files(uid)
-	var in_browser := Installs.plays_in_browser(listing)
-	var missing := Installs.no_download_text(listing)
-	if state == "stopped" and missing != "":
-		box.add_child(_line(missing))
+	var team_builds: bool = (row.get("can_manage") == true and Session.library_is_live()
+			and listing.get("manager") == true and Session.ok(listing))
+	var in_browser := Installs.plays_in_browser(listing, uid)
+	var missing := Installs.no_download_text(listing, "", uid)
+	var notice := Session.sale_notice(uid)
+	var closed := Session.no_install_text(uid)
+	if not notice.is_empty():
+		box.add_child(_lock_box(notice))
+	if closed != "":
+		missing = closed
+	if team_builds:
+		_team_builds(box, uid, listing, state)
+	elif state == "stopped" and missing != "":
+		if closed == "":
+			box.add_child(_line(missing))
 	elif state == "stopped":
 		box.add_child(_line("Not on this computer yet. Install it to play."))
 	elif state == "running":
@@ -1419,16 +1552,15 @@ func _play(uid: String) -> void:
 	card.add_child(box)
 	_body.add_child(card)
 	_mods(uid)
-	var offer := Installs.offer_for(uid)
-	if state == "stopped" and in_browser:
+	if not team_builds and ((state == "stopped" and in_browser) or (state == "installed" and actions.browser)):
 		_action("Play in your browser", func () -> void:
-			External.open(Installs.browser_url(uid))
+			_open_store_page(Installs.browser_url(uid))
 		)
-	elif state == "stopped" and missing == "":
+	elif state == "stopped" and missing == "" and not team_builds:
 		_action("Install", func () -> void:
 			Shell.install_game(uid, "")
 		)
-	elif state == "installed" and not Installs.is_mod(uid):
+	elif state == "installed" and actions.play and not Installs.is_mod(uid):
 		_action("Play", func () -> void:
 			_launch(uid)
 		)
@@ -1448,9 +1580,10 @@ func _play(uid: String) -> void:
 		_action(Installs.offer_label(offer), func () -> void:
 			Shell.install_game(uid, str(offer.get("channel", "stable")))
 		)
-	_action("Write a review", func () -> void:
-		Shell.show_review(uid)
-	)
+	if row.get("source") != "developer":
+		_action("Write a review", func () -> void:
+			Shell.show_review(uid)
+		)
 	_action("Report a bug", func () -> void:
 		Shell.show_bug(uid)
 	)
@@ -1995,16 +2128,20 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	box.add_theme_constant_override("separation", 8)
 	var free := bool(snap.get("free", false))
 	var owned := bool(snap.get("owned", false))
+	var team := bool(snap.get("team_access", false))
 	# A price is only shown where the game can be bought.
 	var may_buy := LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body)
-	if free or (may_buy and not bool(snap.get("join", false))) or (owned and not Session.payments_disabled(body)):
+	if not team and (free or (may_buy and not bool(snap.get("join", false))) or (owned and not Session.payments_disabled(body))):
 		var amount := Brand.label("Free" if free else _money(_int_field(body, ["price_cents"])), "PageTitle")
 		amount.add_theme_font_size_override("font_size", 28)
 		box.add_child(amount)
 	var extras: Array = []
-	if owned or free:
+	if owned or team or free:
 		var seat := str(snap.get("seat", ""))
-		box.add_child(Brand.status_pill("In your library" if owned else "Free to play", "ok"))
+		if team:
+			box.add_child(Brand.status_pill("Team access", "accent"))
+		else:
+			box.add_child(Brand.status_pill("In your library" if owned else "Free to play", "ok"))
 		if seat != "":
 			box.add_child(Brand.status_pill(seat, "accent"))
 		box.add_child(_fill_button(_press("Play", "PrimaryButton", func () -> void:
@@ -2051,6 +2188,46 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	return card
 
 
+## Downloading a particular build and following a channel are separate.
+## A promotion may only appear in the refreshed file list after a follow.
+func _team_builds(box: VBoxContainer, uid: String, listing: Dictionary, state: String) -> void:
+	var followed := str(listing.get("channel", "stable")).to_lower()
+	var rows: Variant = listing.get("files", [])
+	box.add_child(Brand.label("Build channels", "Section"))
+	if Session.can_follow_channel():
+		box.add_child(_line("Following %s for this game. Changing the channel applies to your account and leaves installed files alone." % followed.capitalize()))
+		var choices := HFlowContainer.new()
+		box.add_child(choices)
+		for channel: String in Session.FOLLOW_CHANNELS:
+			if channel == followed:
+				continue
+			choices.add_child(_press("Follow " + channel.capitalize(), "Button", func () -> void:
+				var problem := Session.follow_team_channel(uid, channel)
+				Shell.show_play_card(uid)
+				if problem != "":
+					_note(problem)
+			))
+	if state == "running":
+		box.add_child(_line("Stop the game to switch builds."))
+		return
+	var builds := HFlowContainer.new()
+	box.add_child(builds)
+	for channel: String in Installs.CHANNELS:
+		if Installs.pick_from_rows(rows, channel, Installs.os_name()) == "":
+			continue
+		var label := "Install " + channel.capitalize()
+		builds.add_child(_press(label, "PrimaryButton" if channel == followed else "Button", func () -> void:
+			Shell.confirm_install(uid, channel)
+		))
+	if (followed in Session.FOLLOW_CHANNELS and not LabPolicy.store_hidden() and Session.browser_open(uid)
+			and Installs.pick_from_rows(rows, followed, "web") != ""):
+		builds.add_child(_press("Play in your browser", "Button", func () -> void:
+			_open_store_page(Installs.browser_url(uid))
+		))
+	if builds.get_child_count() == 0:
+		box.add_child(_line(Installs.missing_text(followed, rows, Installs.os_name()) if rows is Array else "No builds are available."))
+
+
 func _owned_row(row: Dictionary) -> void:
 	var uid := str(row.get("game_uid", ""))
 	var name := str(row.get("name", uid))
@@ -2076,9 +2253,13 @@ func _owned_row(row: Dictionary) -> void:
 	title.add_theme_font_size_override("font_size", 16)
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(title)
-	var pills := HBoxContainer.new()
-	pills.add_theme_constant_override("separation", 8)
-	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
+	var pills := HFlowContainer.new()
+	pills.add_theme_constant_override("h_separation", 8)
+	var choices := Installs.installed_actions(uid)
+	var offer: Dictionary = choices.offer
+	pills.add_child(Brand.status_pill(_library_state(uid, offer), _library_tone(uid, offer)))
+	if row.get("can_manage") == true or Session.is_team_row(row):
+		pills.add_child(Brand.status_pill("Team access", "accent"))
 	var seat := Session.seat_label(row)
 	if seat != "":
 		pills.add_child(Brand.status_pill(seat, "accent"))
@@ -2087,34 +2268,51 @@ func _owned_row(row: Dictionary) -> void:
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
 	var state := Installs.status(uid)
-	var listing := Session.files(uid) if state == "stopped" else {}
-	var missing := Installs.no_download_text(listing) if state == "stopped" else ""
-	var in_browser := state == "stopped" and Installs.plays_in_browser(listing)
+	# The picker loads fresh files when opened. Avoid one inventory call per team game.
+	var team: bool = row.get("can_manage") == true and Session.library_is_live()
+	var closed := Session.no_install_text(uid)
+	var lock := Session.safety_lock(uid)
+	var turned_off := not lock.is_empty()
+	if not turned_off:
+		lock = Session.sale_notice(uid)
+	if not lock.is_empty():
+		box.add_child(_lock_box(lock))
+	var ask := state == "stopped" and not team and closed == ""
+	var listing := Session.files(uid) if ask else {}
+	var missing := Installs.no_download_text(listing, "", uid) if ask else ""
+	var in_browser := state == "stopped" and not team and Installs.plays_in_browser(listing, uid)
 	if missing != "" and not in_browser:
 		box.add_child(_line(missing))
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 8)
-	if in_browser:
+	var actions := HFlowContainer.new()
+	actions.add_theme_constant_override("h_separation", 8)
+	actions.add_theme_constant_override("v_separation", 8)
+	if turned_off or (closed != "" and state == "stopped" and not in_browser):
+		pass
+	elif team and state == "stopped":
+		actions.add_child(_press("Choose build", "PrimaryButton", func () -> void:
+			Shell.show_play_card(uid)
+		))
+	elif in_browser or (state == "installed" and choices.browser):
 		actions.add_child(_press("Play in your browser", "PrimaryButton", func () -> void:
-			External.open(Installs.browser_url(uid))
+			_open_store_page(Installs.browser_url(uid))
 		))
 	elif state == "stopped" and missing == "":
 		actions.add_child(_press("Install", "PrimaryButton", func () -> void:
 			Shell.install_game(uid, "")
 		))
-	elif state == "installed" and not Installs.is_mod(uid):
+	elif state == "installed" and choices.play and not Installs.is_mod(uid):
 		actions.add_child(_press("Play", "PrimaryButton", func () -> void:
 			_launch(uid)
 		))
-	var offer := Installs.offer_for(uid)
 	if not offer.is_empty():
 		var update_channel := str(offer.get("channel", "stable"))
 		actions.add_child(_press(Installs.offer_label(offer), "Button", func () -> void:
 			Shell.install_game(uid, update_channel)
 		))
-	actions.add_child(_press("Details", "Button", func () -> void:
-		Shell.show_play_card(uid)
-	))
+	if not team or state != "stopped":
+		actions.add_child(_press("Build channels" if team else "Details", "Button", func () -> void:
+			Shell.show_play_card(uid)
+		))
 	if state != "stopped":
 		actions.add_child(_press("Uninstall", "QuietButton", func () -> void:
 			_confirm_uninstall(uid, name)
@@ -2125,8 +2323,7 @@ func _owned_row(row: Dictionary) -> void:
 	_body.add_child(card)
 
 
-func _library_state(uid: String) -> String:
-	var offer := Installs.offer_for(uid)
+func _library_state(uid: String, offer: Dictionary) -> String:
 	if not offer.is_empty():
 		return "%s available" % str(offer["channel"]).capitalize() if offer.has("from") else "Update available"
 	match Installs.status(uid):
@@ -2157,8 +2354,8 @@ func _screensaver_note(result: Dictionary, ok_text: String) -> void:
 		_note(_err(result))
 
 
-func _library_tone(uid: String) -> String:
-	if not Installs.offer_for(uid).is_empty() or Installs.status(uid) == "running":
+func _library_tone(uid: String, offer: Dictionary) -> String:
+	if not offer.is_empty() or Installs.status(uid) == "running":
 		return "accent"
 	if Installs.status(uid) == "installed":
 		return "ok"

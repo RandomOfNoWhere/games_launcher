@@ -51,6 +51,7 @@ SCRIPTS = [
     "res://tests/chat_persistence.gd",
     "res://tests/cli_tools.gd",
     "res://tests/cli_process.gd",
+    "res://tests/launcher_setup.gd",
     "res://tests/local_bearer.gd",
     "res://tests/single_instance_port.gd",
     "res://tests/user_flows.gd",
@@ -59,6 +60,10 @@ SCRIPTS = [
     "res://tests/crash_choice.gd",
     "res://tests/alpha_access.gd",
     "res://tests/browse.gd",
+    "res://tests/accounts.gd",
+    "res://tests/team_library.gd",
+    "res://tests/developer_browser_play.gd",
+    "res://tests/locked_games.gd",
 ]
 
 
